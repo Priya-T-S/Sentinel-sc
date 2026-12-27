@@ -45,7 +45,7 @@ registry metadata and advisory text may all be hostile. A false "clean" verdict 
 | Static-file path traversal | Resolved path must be inside `frontend/dist` | `test_spa_path_traversal` |
 | Unsafe deserialisation / template injection | JSON/TOML/safe-YAML only; no pickle; no server-side templating of user data | — |
 | Information disclosure | Generic errors with a reference ID, no stack traces; events store short metadata only | `test_upload_rejections`, `test_security_events_recorded` |
-| Secret leakage in outputs | Redacted at detection time; raw values never stored or returned | `test_secrets_are_redacted_everywhere` |
+| Secret leakage in outputs | Redacted at detection time; raw values never stored or returned; code excerpts for the graph's code panel pass the same redactor | `test_secrets_are_redacted_everywhere`, `test_excerpts_redact_secrets_and_zip_times_recorded` |
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` | `test_security_headers` |
 | Vulnerable detector dependencies | All versions pinned; pip-audit and npm audit clean; react-router replaced by a 40-line router | TEST_RESULTS.md |
 
@@ -90,4 +90,6 @@ permissions, unpinned actions, script injection, committed credentials.
 - **Registry metadata** is owner-controlled and shown with its source.
 - **Static reachability** misses dynamic `require`, reflection and framework-internal calls; "not imported" is not proof of non-use.
 - **CPU within limits**: a crafted lockfile near the limits can cost seconds; scans run in threads with a timeout, not an OS sandbox.
-- **Local storage** in `backend/data/` is unencrypted; protect the host account.
+- **Local storage** in `backend/data/` is unencrypted; protect the host account. It now includes short code excerpts
+  (about 7 lines per location) from scanned repositories; secrets matched by the detector are redacted, but other
+  sensitive code in those lines is stored as-is until the scan is deleted or expires.

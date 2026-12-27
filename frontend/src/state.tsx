@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from './api'
-import { useLocalStorage } from './hooks'
 import type { ScanResult, ScanRow } from './types'
 
 interface ScanCtx {
@@ -17,7 +16,7 @@ interface ScanCtx {
 const Ctx = createContext<ScanCtx | null>(null)
 
 export function ScanProvider({ children }: { children: ReactNode }) {
-  const [scanId, setScanIdRaw] = useLocalStorage<string | null>('sentinel.scan', null)
+  const [scanId, setScanIdRaw] = useState<string | null>(null)
   const [result, setResult] = useState<ScanResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -36,15 +35,7 @@ export function ScanProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => { refreshScans() }, [refreshScans])
 
-  // auto-select most recent completed scan when nothing (valid) is selected
-  useEffect(() => {
-    if (!scans.length) return
-    const valid = scanId && scans.some((s) => s.id === scanId && s.status === 'completed')
-    if (!valid) {
-      const latest = scans.find((s) => s.status === 'completed')
-      if (latest && latest.id !== scanId) setScanIdRaw(latest.id)
-    }
-  }, [scans, scanId, setScanIdRaw])
+  // Do not auto-select an old scan on startup: the landing screen should always ask for a repository.
 
   useEffect(() => {
     if (!scanId) { setResult(null); return }

@@ -23,8 +23,8 @@ COVERAGE = [
      "notes": "Exact versions, integrity, install-script flags, dev/optional scopes, nested resolution."},
     {"ecosystem": "npm", "file": "yarn.lock (classic v1, berry)", "status": "full",
      "notes": "Exact versions and edges; dev/runtime inferred from package.json."},
-    {"ecosystem": "npm", "file": "pnpm-lock.yaml (v5, v6, v9)", "status": "partial",
-     "notes": "Root importer attached; other workspace importers listed but not separate components."},
+    {"ecosystem": "npm", "file": "pnpm-lock.yaml (v5, v6, v9)", "status": "full",
+     "notes": "Exact versions and edges; every workspace importer is its own component; workspace links resolved."},
     {"ecosystem": "npm", "file": "package.json (without lockfile)", "status": "partial",
      "notes": "Direct deps only; ranges are not resolved and are reported as unverified."},
     {"ecosystem": "PyPI", "file": "poetry.lock (+ pyproject.toml)", "status": "full", "notes": "Exact versions, hashes, edges."},
@@ -80,6 +80,7 @@ def parse_repository(src: RepoSource, ctx: ParseContext, progress=None) -> list[
         by_dir.setdefault(posixpath.dirname(f), set()).add(posixpath.basename(f))
     outcomes = ctx.outcomes
     manifests = 0
+    ws_members = npm.workspace_members(src, files)   # {member_dir: lockfile} for pnpm / npm / yarn workspaces
 
     def run(path, eco, kind, fn, *args):
         nonlocal manifests
@@ -109,7 +110,10 @@ def parse_repository(src: RepoSource, ctx: ParseContext, progress=None) -> list[
             npm.parse_npmrc(src, j(".npmrc"), ctx)
         lock = next((n for n in ("npm-shrinkwrap.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml") if n in names), None)
         meta = None
-        if "package.json" in names:
+        if "package.json" in names and not lock and d in ws_members:
+            outcomes.append(ParseOutcome(j("package.json"), "npm", "manifest", "package.json (workspace member)", "parsed", 0,
+                                         f"Workspace member: exact versions come from {ws_members[d]}."))
+        elif "package.json" in names:
             try:
                 meta = npm.parse_package_json(src, j("package.json"), ctx, has_lock=bool(lock))
                 outcomes.append(ParseOutcome(j("package.json"), "npm", "manifest", "package.json",
@@ -130,7 +134,7 @@ def parse_repository(src: RepoSource, ctx: ParseContext, progress=None) -> list[
                                                  "Conflicting lockfiles are a resolution-ambiguity risk."))
                     ctx.unpinned.append({"file": j(extra), "name": "(project)", "spec": f"{lock} + {extra}", "ecosystem": "npm",
                                          "reason": "multiple lockfiles - package manager resolution is ambiguous"})
-        elif meta is not None:
+        elif meta is not None and d not in ws_members:
             run(j("package.json") + "#deps", "npm", "manifest", lambda s, p, c: (npm.add_manifest_only(c, j("package.json"), meta), None)[1])
             ctx.missing_lockfiles.append({"manifest": j("package.json"), "ecosystem": "npm"})
 

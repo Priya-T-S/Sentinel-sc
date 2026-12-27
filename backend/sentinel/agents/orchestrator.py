@@ -86,6 +86,11 @@ class Orchestrator:
             parse_repository(b.src, b.pctx, progress=lambda p: pr.sub("parse", 0, 1, f"parsed {p}"))
         except ManifestError as exc:
             b.fatal = str(exc)
+        if not b.pctx.outcomes and not b.graph.packages:
+            b.fatal = ("No supported dependency manifest found. The repository was scanned, but dependency risk "
+                       "could not be evaluated. Add requirements.txt, pyproject.toml, package.json, a lockfile, "
+                       "go.mod, Cargo.toml/Cargo.lock, pom.xml, a Gradle lockfile, packages.lock.json, or a "
+                       "CycloneDX JSON SBOM for dependency analysis.")
         b.outcomes = [o.to_dict() for o in b.pctx.outcomes]
         pr.done("parse", f"{len(b.outcomes)} file outcome(s)")
         pr.start("graph")
@@ -156,6 +161,26 @@ class Orchestrator:
         for f in all_findings:
             if f.get("package_id"):
                 by_pkg.setdefault(f["package_id"], []).append(f)
+        # exact locations (file, line, excerpt, last modified) for hover/click in the UI
+        from ..locations import Locator
+        loc = Locator(b.src)
+        calls_by_pkg: dict[str, list] = {}
+        for f in b.vuln_findings:
+            for e in (f.get("reachability") or {}).get("evidence", []):
+                if e.get("kind") == "call" and e.get("file") and e.get("line"):
+                    lst = calls_by_pkg.setdefault(f["package_id"], [])
+                    hit = next((c for c in lst if (c["file"], c["line"]) == (e["file"], e["line"])), None)
+                    if hit:
+                        hit["findings"].append(f["advisory"]["id"])
+                    else:
+                        lst.append({"file": e["file"], "line": e["line"], "symbol": e.get("symbol"),
+                                    "is_test": e.get("is_test", False), "findings": [f["advisory"]["id"]]})
+        signals_by_pkg: dict[str, list] = {}
+        for sf in b.signal_findings:
+            for e in sf.get("evidence", []):
+                if sf.get("package_id") and e.get("file") and e.get("line"):
+                    signals_by_pkg.setdefault(sf["package_id"], []).append(
+                        {"file": e["file"], "line": e["line"], "label": e["observation"].split(":")[0][:80], "findings": [sf["title"]]})
         packages_out = {}
         for p in b.graph.packages.values():
             meta, origin, ts = b.pkg_meta.get(p.id, (None, "not_requested", None))
@@ -173,14 +198,18 @@ class Orchestrator:
             d["provenance"] = b.pkg_prov.get(p.id)
             d["trust"] = _trust_profile(p, meta, origin, ts, b.scorecards.get(p.id), b.pkg_prov.get(p.id))
             d["registry"] = _registry_summary(meta, origin, ts, p)
-            d["imported_in"] = [{"file": s.file, "line": s.line, "is_test": s.is_test}
-                                for s in reachability.imports_for(b.source_index, p)[:10]]
+            imports = reachability.imports_for(b.source_index, p)
+            d["imported_in"] = [{"file": s.file, "line": s.line, "is_test": s.is_test} for s in imports[:10]]
+            d["locations"] = loc.package_locations(p, b.graph, imports, calls_by_pkg.get(p.id, []), signals_by_pkg.get(p.id))
+            if not fs and not p.direct:
+                for x in d["locations"]:
+                    x.pop("excerpt", None)   # keep excerpts for packages that matter; location only for the rest
             packages_out[p.id] = d
         providers = b.ictx.provider_summary()
         unverified = [pid for pid, i in b.pkg_info.items() if i["vuln_status"] == "unverified"]
         status = "complete"
         if b.fatal or not b.graph.packages:
-            status = "failed" if not b.graph.packages else "partial"
+            status = "partial"
         elif unverified or any(o["status"] in ("error", "unsupported", "partial") for o in b.outcomes) \
                 or any(p["status"] in ("degraded", "failed") for p in providers if p["name"] == "osv"):
             status = "partial"
@@ -189,7 +218,8 @@ class Orchestrator:
             "scan": {"id": self.scan_id, "source_name": b.src.name, "engine_version": __version__, "offline": b.offline,
                      "source": getattr(b.src, "origin", None), "started_at": _iso(t0), "finished_at": _iso(time.time()),
                      "duration_seconds": round(time.time() - t0, 2), "status": status, "fatal_error": b.fatal},
-            "coverage": {"outcomes": b.outcomes, "input": b.src.report.__dict__, "source_index": b.source_index.to_summary(),
+            "coverage": {"file_times": {o["file"]: loc.mtime(o["file"].split("#")[0]) for o in b.outcomes},
+                         "outcomes": b.outcomes, "input": b.src.report.__dict__, "source_index": b.source_index.to_summary(),
                          "unverified_packages": len(unverified),
                          "intel_unavailable_packages": sum(1 for i in b.pkg_info.values() if i["vuln_status_code"] == "intel_unavailable"),
                          "no_exact_version_packages": sum(1 for i in b.pkg_info.values() if i["vuln_status_code"] == "no_exact_version"),

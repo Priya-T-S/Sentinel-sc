@@ -14,6 +14,8 @@ in the result so the scan is reproducible.
 from __future__ import annotations
 
 import re
+import os
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -96,7 +98,7 @@ def _api(path: str) -> Optional[dict]:
         raise GitHubImportError("Could not reach GitHub. Check your connection, or upload a ZIP instead.") from exc
 
 
-def fetch_repository(ref: GitHubRef, progress=None) -> tuple[ZipSource, dict]:
+def fetch_repository(ref: GitHubRef, progress=None, archive_dir: Optional[str] = None) -> tuple[ZipSource, dict]:
     """Resolve to an exact commit, download its archive, return (ZipSource, provenance metadata)."""
     def step(msg):
         if progress:
@@ -110,7 +112,7 @@ def fetch_repository(ref: GitHubRef, progress=None) -> tuple[ZipSource, dict]:
             raise GitHubImportError("Private repositories are not supported.")
         size_kb = meta.get("size") or 0
         # GitHub's 'size' is the full git history; it is only an early, generous sanity check.
-        if isinstance(size_kb, int) and size_kb * 1024 > LIMITS.max_upload_bytes * 20:
+        if isinstance(size_kb, int) and size_kb * 1024 > LIMITS.max_github_archive_bytes * 20:
             raise GitHubImportError("Repository is too large to scan by URL. Upload a ZIP of the relevant folder instead.")
         wanted = ref.ref or meta.get("default_branch") or "main"
         step(f"Resolving '{wanted}' to an exact commit")
@@ -127,21 +129,45 @@ def fetch_repository(ref: GitHubRef, progress=None) -> tuple[ZipSource, dict]:
         commit_date = ((c.get("commit") or {}).get("committer") or {}).get("date")
         step(f"Downloading archive of commit {sha[:12]}")
         data = request_bytes(f"https://codeload.github.com/{quote(ref.owner)}/{quote(ref.repo)}/zip/{sha}",
-                             max_bytes=LIMITS.max_upload_bytes)
+                             max_bytes=LIMITS.max_github_archive_bytes)
         if not data:
             raise GitHubImportError("GitHub did not return an archive for this commit.")
     except RequestBlocked as exc:
         raise GitHubImportError("Download blocked by the egress policy.") from exc
     except ProviderError as exc:
         if "size limit" in str(exc):
-            raise GitHubImportError(f"Repository archive exceeds the {LIMITS.max_upload_bytes // (1024 * 1024)} MB limit. "
+            raise GitHubImportError(f"Repository archive exceeds the {LIMITS.max_github_archive_bytes // (1024 * 1024)} MB GitHub limit. "
                                     "Upload a ZIP of the relevant folder instead.") from exc
         raise GitHubImportError("Could not download the repository archive from GitHub.") from exc
-    step("Checking archive safety")
-    try:
-        src = ZipSource(data, f"{ref.slug}@{sha[:12]}")
-    except UnsafeInputError as exc:
-        raise GitHubImportError(str(exc)) from exc
+    temporary_path = None
+    if archive_dir:
+        try:
+            with tempfile.NamedTemporaryFile(dir=archive_dir, prefix="sentinel-github-", suffix=".zip", delete=False) as fh:
+                fh.write(data)
+                temporary_path = fh.name
+            step("Checking archive safety")
+            src = ZipSource.from_path(temporary_path, f"{ref.slug}@{sha[:12]}", max_bytes=LIMITS.max_github_archive_bytes)
+            temporary_path = None  # ownership transferred to ZipSource
+        except OSError as exc:
+            if temporary_path:
+                try:
+                    os.unlink(temporary_path)
+                except OSError:
+                    pass
+            raise GitHubImportError("The selected archive folder is not writable.") from exc
+        except UnsafeInputError as exc:
+            if temporary_path:
+                try:
+                    os.unlink(temporary_path)
+                except OSError:
+                    pass
+            raise GitHubImportError(str(exc)) from exc
+    else:
+        step("Checking archive safety")
+        try:
+            src = ZipSource(data, f"{ref.slug}@{sha[:12]}", max_bytes=LIMITS.max_github_archive_bytes)
+        except UnsafeInputError as exc:
+            raise GitHubImportError(str(exc)) from exc
     src.name = ref.slug
     provenance = {
         "type": "github", "repository": ref.slug, "url": f"https://github.com/{ref.slug}",

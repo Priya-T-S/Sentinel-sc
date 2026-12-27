@@ -1,11 +1,11 @@
-import { Activity, Bot, Boxes, ClipboardList, GitBranch, History, LayoutDashboard, Package, Radar, Settings, Wrench } from 'lucide-react'
+import { Activity, Bot, Boxes, ClipboardList, Search, GitBranch, History, LayoutDashboard, Package, Radar, Settings, Wrench } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, useRouter } from '../router'
 import { useScan } from '../state'
 import { ago } from './ui'
 
 const NAV = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard },
+  { to: '/', label: 'Start scan', icon: LayoutDashboard },
   { to: '/scan', label: 'Scan workspace', icon: Radar },
   { to: '/graph', label: 'Attack graph', icon: GitBranch },
   { to: '/findings', label: 'Findings', icon: ClipboardList },
@@ -25,13 +25,13 @@ export function Layout({ children }: { children: ReactNode }) {
     <div className="min-h-full flex">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:p-2 focus:bg-ink-800 focus:rounded">Skip to content</a>
       <aside className="hidden md:flex w-60 shrink-0 flex-col border-r border-ink-700 bg-ink-950/60 sticky top-0 h-screen">
-        <div className="px-5 py-5 flex items-center gap-2.5">
+        <Link to="/docs" className="px-5 py-5 flex items-center gap-2.5 rounded-lg hover:bg-ink-900/60" aria-label="About SENTINEL-SC">
           <svg viewBox="0 0 32 32" className="h-8 w-8" aria-hidden><path d="M16 2 4 7v8c0 7.2 5.1 13.4 12 15 6.9-1.6 12-7.8 12-15V7z" fill="#0b1220" stroke="#38bdf8" strokeWidth="2" /><circle cx="16" cy="15" r="4" fill="#38bdf8" /></svg>
           <div>
             <div className="text-sm font-bold tracking-wide text-ink-100">SENTINEL<span className="text-accent">-SC</span></div>
-            <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400">Supply-chain intelligence</div>
+            <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400">About the project</div>
           </div>
-        </div>
+        </Link>
         <nav className="flex-1 px-3 space-y-0.5" aria-label="Main">
           {NAV.map(({ to, label, icon: Icon }) => {
             const active = to === '/' ? path === '/' : path.startsWith(to)
@@ -62,6 +62,9 @@ export function Layout({ children }: { children: ReactNode }) {
               ))}
             </nav>
             <div className="flex-1" />
+            <button onClick={() => window.dispatchEvent(new Event('sentinel:palette'))} className="hidden sm:flex items-center gap-2 rounded-lg border border-ink-700 bg-ink-850 px-3 py-1.5 text-xs text-ink-400 hover:text-ink-200 hover:border-ink-500" aria-label="Open command palette">
+              <Search size={13} /> Search packages, pages… <kbd className="mono text-[10px] border border-ink-600 rounded px-1">Ctrl K</kbd>
+            </button>
             <label className="hidden sm:flex items-center gap-2 text-xs text-ink-400">
               <Boxes size={14} /> Scan
               <select className="input py-1.5 max-w-[22rem]" value={scanId ?? ''} onChange={(e) => setScanId(e.target.value || null)} aria-label="Select scan">

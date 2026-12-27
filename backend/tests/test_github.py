@@ -100,7 +100,7 @@ def test_archive_redirect_to_disallowed_host_blocked(monkeypatch, target):
 
 def test_oversized_archive_rejected(monkeypatch):
     from sentinel.config import Limits
-    monkeypatch.setattr(G, "LIMITS", Limits(max_upload_bytes=1000))
+    monkeypatch.setattr(G, "LIMITS", Limits(max_github_archive_bytes=1000))
     _mock(monkeypatch, _github(b"PK" + b"0" * 5000))
     with pytest.raises(G.GitHubImportError, match="exceeds"):
         G.fetch_repository(G.parse_github_url("acme/app"))

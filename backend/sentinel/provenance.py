@@ -22,7 +22,7 @@ import re
 import threading
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from .intel import IntelContext
 from .intel.http import request_json
@@ -32,7 +32,7 @@ log = logging.getLogger("sentinel.provenance")
 
 SLSA_V1 = "https://slsa.dev/provenance/v1"
 GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
-MAX_VERIFY = 60
+MAX_VERIFY = 150
 
 _verifier = None
 _verifier_mode = None
@@ -127,10 +127,17 @@ def verify_package(ictx: IntelContext, pkg: Package, registry_meta: Optional[dic
         bundle = Bundle.from_json(json.dumps(bundle_json))
         payload_type, payload = verifier.verify_dsse(bundle, pol)
         statement = json.loads(payload)            # use ONLY the verified bytes from here on
-    except Exception as exc:  # sigstore raises several error types; any failure = not verified
-        out.update(status="invalid", reason=f"Sigstore verification failed: {str(exc)[:200]}", trust_root=mode)
+    except Exception as exc:  # sigstore raises several error types: classify, never report a tooling gap as tampering
+        msg = str(exc)
+        if _is_tamper_signal(msg):
+            out.update(status="invalid", reason=f"Sigstore verification failed: {msg[:200]}", trust_root=mode)
+        else:
+            out.update(status="unsupported", trust_root=mode,
+                       reason=f"Could not be verified by this version of the verifier (not evidence of tampering): {msg[:160]}")
         return out
-    subj = next((s for s in statement.get("subject") or [] if s.get("name") == f"pkg:npm/{pkg.name}@{pkg.version}"), None)
+    want_name = f"pkg:npm/{pkg.name}@{pkg.version}"
+    # purls percent-encode the scope's "@" (pkg:npm/%40babel/core@7.x): compare decoded forms
+    subj = next((s for s in statement.get("subject") or [] if unquote(str(s.get("name", ""))) == want_name), None)
     want_hex = _sri_to_hex(pkg.integrity) or _sri_to_hex(((registry_meta or {}).get("versions") or {}).get(pkg.version, {}).get("integrity"))
     tlog = ((bundle_json.get("verificationMaterial") or {}).get("tlogEntries") or [{}])[0]
     pred = statement.get("predicate") or {}
@@ -163,6 +170,19 @@ def verify_package(ictx: IntelContext, pkg: Package, registry_meta: Optional[dic
                                          f"({wf.get('ref')}); Sigstore signature, certificate identity and "
                                          f"transparency-log entry verified; artifact hash matches.")
     return out
+
+
+_TAMPER = re.compile(r"(invalid signature|signature (is )?invalid|signature verification failed|does not match|mismatch|"
+                     r"Certificate's .* does not|not signed by|untrusted|expired|revoked|inclusion proof|"
+                     r"signed entry timestamp|checkpoint)", re.I)
+
+
+def _is_tamper_signal(message: str) -> bool:
+    """True when the error means the attestation itself is wrong (signature, identity, log proof),
+    False for unsupported formats / environment problems."""
+    if re.search(r"(only supported for|unsupported|not supported|unknown (kind|version|media)|NotImplemented)", message, re.I):
+        return False
+    return bool(_TAMPER.search(message))
 
 
 def to_finding(pkg: Package, v: dict) -> Optional[dict]:

@@ -219,6 +219,8 @@ def _parse_lock_v2(pkgs: dict, path: str, base_dir: str, root_id: str, ctx: Pars
             else:
                 cur = ""  # workspace dirs resolve from root
 
+    ws = (pkgs.get("") or {}).get("workspaces") if isinstance(pkgs.get(""), dict) else None
+    ws_globs = [g for g in ((ws.get("packages") if isinstance(ws, dict) else ws) or []) if isinstance(g, str)]
     # Root declarations: package.json when present, otherwise the lockfile's own root entry packages[""].
     root_decl: dict[str, tuple[str, str]] = dict(declared)
     root_entry = pkgs.get("") if isinstance(pkgs.get(""), dict) else {}
@@ -236,6 +238,17 @@ def _parse_lock_v2(pkgs: dict, path: str, base_dir: str, root_id: str, ctx: Pars
         if not src_id:
             continue
         count += 1
+        if "node_modules/" not in loc and _is_workspace(loc, ws_globs):
+            # npm workspace member: its own application component
+            mdir = _join(base_dir, loc)
+            if mdir is not None:
+                mroot = make_root(ctx, "npm", mdir, entry.get("name") or loc, manifest=_sibling(mdir, "package.json"), lockfile=path)
+                for field_name, scope in DEP_FIELDS:
+                    for dep, spec in (entry.get(field_name) or {}).items():
+                        tgt = resolve(loc, dep)
+                        if tgt:
+                            ctx.graph.packages[tgt].direct = True
+                            ctx.graph.add_edge(mroot.id, tgt, "direct", spec if isinstance(spec, str) else None, scope)
         for field_name, scope in DEP_FIELDS:
             deps = entry.get(field_name) or {}
             if not isinstance(deps, dict):
@@ -530,7 +543,8 @@ def parse_pnpm_lock(src: RepoSource, path: str, ctx: ParseContext, meta: Optiona
                       integrity=res.get("integrity") if isinstance(res, dict) else None,
                       resolved=(res.get("tarball") if isinstance(res, dict) else None),
                       source_type="git" if isinstance(res, dict) and res.get("type") == "git" else "registry",
-                      scope="dev" if val.get("dev") is True else ("optional" if val.get("optional") else "runtime"),
+                      scope="dev" if val.get("dev") is True else ("optional" if val.get("optional") else
+                                                                  ("runtime" if val.get("dev") is False else "unknown")),
                       has_install_script=bool(val.get("requiresBuild")) if "requiresBuild" in val else None)
         p = ctx.graph.add_package(pkg)
         key_to_id[(name, ver)] = p.id
@@ -546,23 +560,144 @@ def parse_pnpm_lock(src: RepoSource, path: str, ctx: ParseContext, meta: Optiona
                 if tv and (dep, tv) in key_to_id:
                     ctx.graph.add_edge(sid, key_to_id[(dep, tv)], "depends")
     importers = data.get("importers") or {".": {k: data.get(k) for k in ("dependencies", "devDependencies", "optionalDependencies")}}
-    imp = importers.get(".") or {}
-    found = {}
-    for fld, scope in (("dependencies", "runtime"), ("devDependencies", "dev"), ("optionalDependencies", "optional")):
-        for dep, dv in (imp.get(fld) or {}).items():
-            tv = _pnpm_ver(dv)
-            if tv and (dep, tv) in key_to_id:
-                found[dep] = key_to_id[(dep, tv)]
-                if dep not in declared:
-                    spec = dv.get("specifier") if isinstance(dv, dict) else None
-                    declared[dep] = (spec or tv, scope)
-    _attach_root(ctx, root.id, declared, lambda dep: found.get(dep), path)
-    _check_drift(ctx, path, root.id, declared)
+    if not isinstance(importers, dict):
+        importers = {}
+    # Workspace members: every importer is an application component with exact versions from this lockfile.
+    member_meta: dict[str, Optional[dict]] = {}
+    for key in importers:
+        mdir = _join(d, "" if str(key) in (".", "") else str(key))
+        if mdir is None:
+            continue
+        if str(key) in (".", ""):
+            member_meta[str(key)] = meta
+            continue
+        mp = _sibling(mdir, "package.json")
+        try:
+            member_meta[str(key)] = parse_package_json(src, mp, ctx, has_lock=True) if src.exists(mp) else None
+        except ManifestError:
+            member_meta[str(key)] = None
+    ws_nodes: dict[str, str] = {}   # importer key -> workspace package node id
+
+    def ws_node(key: str) -> Optional[str]:
+        if key in ws_nodes:
+            return ws_nodes[key]
+        mm = member_meta.get(key)
+        mdir = _join(d, key)
+        if not mm or not mm.get("name") or mdir is None:
+            return None
+        mp = _sibling(mdir, "package.json")
+        ver = None
+        try:
+            raw = load_json(src.read_text(mp) or "{}", mp)
+            ver = safe_version(raw.get("version")) if isinstance(raw, dict) else None
+        except ManifestError:
+            pass
+        node = ctx.graph.add_package(Package(ecosystem="npm", name=mm["name"], version=ver or "0.0.0-workspace", source_file=mp,
+                                             version_exact=False, source_type="workspace", local_path=mdir, scope="runtime"))
+        ws_nodes[key] = node.id
+        return node.id
+    member_deps: dict[str, dict[str, str]] = {}
+    for key, imp in importers.items():
+        key = str(key)
+        if not isinstance(imp, dict):
+            continue
+        mdir = _join(d, "" if key in (".", "") else key)
+        mm = member_meta.get(key) or {}
+        mdecl = dict(mm.get("declared", {})) if mm else {}
+        if key in (".", ""):
+            root = make_root(ctx, "npm", d, (meta or {}).get("name") or d or "app",
+                             manifest=_sibling(d, "package.json") if meta else path, lockfile=path)
+            mdecl = declared
+        else:
+            root = make_root(ctx, "npm", mdir, mm.get("name") or key, manifest=_sibling(mdir, "package.json"), lockfile=path)
+        found: dict[str, str] = {}
+        for fld, scope in (("dependencies", "runtime"), ("devDependencies", "dev"), ("optionalDependencies", "optional")):
+            for dep, dv in (imp.get(fld) or {}).items():
+                raw_v = dv.get("version") if isinstance(dv, dict) else dv
+                spec = dv.get("specifier") if isinstance(dv, dict) else None
+                if isinstance(raw_v, str) and raw_v.startswith("link:"):
+                    target_key = _rel_key(d, _join(mdir or "", raw_v[5:]))
+                    wid = ws_node(target_key) if target_key is not None else None
+                    if wid:
+                        found[dep] = wid
+                        mdecl.setdefault(dep, (spec or "workspace:*", scope))
+                    continue
+                tv = _pnpm_ver(dv)
+                if tv and (dep, tv) in key_to_id:
+                    found[dep] = key_to_id[(dep, tv)]
+                    mdecl.setdefault(dep, (spec or tv, scope))
+        member_deps[key] = found
+        ctx.declared[root.id] = {n: sp for n, (sp, _) in mdecl.items()}
+        _attach_root(ctx, root.id, mdecl, lambda dep, f=found: f.get(dep), path)
+        _check_drift(ctx, path, root.id, mdecl)
+        _propagate_scopes(ctx, root.id)
+    # workspace package nodes depend on what their own importer depends on
+    for key, wid in ws_nodes.items():
+        for tgt in member_deps.get(key, {}).values():
+            if tgt != wid:
+                ctx.graph.add_edge(wid, tgt, "depends")
     lim = []
     if len(importers) > 1:
-        lim.append("Only the root importer ('.') is attached as an application component; other workspace importers are listed as packages.")
+        lim.append(f"pnpm workspace: {len(importers)} importer(s) parsed as separate application components sharing this lockfile.")
     return ParseOutcome(path, "npm", "lockfile", f"pnpm-lock v{lv or '?'}", "parsed", len(key_to_id),
-                        "Exact versions and edges parsed.", lim)
+                        "Exact versions and edges parsed." + (f" Workspace members: {', '.join(sorted(k for k in importers if k not in ('.', '')))[:200]}."
+                                                              if len(importers) > 1 else ""), lim)
+
+
+def _is_workspace(loc: str, globs: list[str]) -> bool:
+    import fnmatch
+    return any(fnmatch.fnmatch(loc, g.rstrip("/")) for g in globs)
+
+
+def _rel_key(base: str, target: Optional[str]) -> Optional[str]:
+    """Workspace importer key of `target` relative to the lockfile directory `base`."""
+    if target is None:
+        return None
+    if not base:
+        return target or "."
+    if target == base:
+        return "."
+    return target[len(base) + 1:] if target.startswith(base + "/") else None
+
+
+def workspace_members(src: RepoSource, files: list[str]) -> dict[str, str]:
+    """Directories whose package.json is covered by a workspace lockfile in an ancestor directory.
+    Returns {member_dir: lockfile_path}. Covers pnpm importers, npm (v7+) workspaces and yarn workspaces."""
+    import fnmatch
+    import posixpath
+    covered: dict[str, str] = {}
+    dirs_with_pkg = {posixpath.dirname(f) for f in files if posixpath.basename(f) == "package.json"}
+    for f in files:
+        base, name = posixpath.dirname(f), posixpath.basename(f)
+        try:
+            if name == "pnpm-lock.yaml":
+                data = yaml.safe_load(src.read_text(f) or "") or {}
+                for key in (data.get("importers") or {}) if isinstance(data, dict) else {}:
+                    m = _join(base, "" if str(key) in (".", "") else str(key))
+                    if m is not None and m != base:
+                        covered[m] = f
+            elif name in ("package-lock.json", "npm-shrinkwrap.json"):
+                data = load_json(src.read_text(f) or "{}", f)
+                for key, entry in ((data.get("packages") or {}).items() if isinstance(data, dict) else []):
+                    if key and "node_modules/" not in key and isinstance(entry, dict) and not entry.get("link"):
+                        m = _join(base, key)
+                        if m is not None and m in dirs_with_pkg:
+                            covered[m] = f
+            elif name == "yarn.lock":
+                root_pkg = _sibling(base, "package.json")
+                data = load_json(src.read_text(root_pkg) or "{}", root_pkg) if src.exists(root_pkg) else {}
+                ws = data.get("workspaces") if isinstance(data, dict) else None
+                globs = ws.get("packages") if isinstance(ws, dict) else ws
+                for g in globs or []:
+                    if not isinstance(g, str):
+                        continue
+                    pat = _join(base, g.rstrip("/"))
+                    for dd in dirs_with_pkg:
+                        if pat and dd != base and fnmatch.fnmatch(dd, pat):
+                            covered[dd] = f
+        except (ManifestError, yaml.YAMLError, AttributeError, TypeError):
+            continue
+    return covered
 
 
 def parse_npmrc(src: RepoSource, path: str, ctx: ParseContext):

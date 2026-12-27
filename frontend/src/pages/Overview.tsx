@@ -1,5 +1,6 @@
-import { AlertTriangle, Bug, CheckCircle2, Database, Download, Eye, Layers, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react'
-import { useState } from 'react'
+import { AlertTriangle, ArrowRight, Bug, CheckCircle2, CircleDashed, Database, Download, Eye, Layers, Loader2, Play, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react'
+import { useCallback, useState } from 'react'
+import { api, apiUrl } from '../api'
 import { FindingDetail } from '../components/FindingDetail'
 import { HBars, SeverityBar, TrendLine } from '../components/charts'
 import { PageHeader } from '../components/Layout'
@@ -7,12 +8,14 @@ import { useScanGuard } from '../components/NoScan'
 import { Callout, Card, Drawer, KindBadge, OriginBadge, PriorityPill, REACH_META, SeverityBadge, Stat, StateBadge, ago, fmtDate } from '../components/ui'
 import { Link, useRouter } from '../router'
 import { labelFor, useScan } from '../state'
+import type { ScanStatus } from '../types'
 
 export function OverviewPage() {
   const guard = useScanGuard()
   const { result, scans, scanId } = useScan()
   const { navigate } = useRouter()
   const [open, setOpen] = useState<string | null>(null)
+  if (!result && !scanId) return <LandingPage />
   if (guard) return <><PageHeader title="Security posture" />{guard}</>
   const r = result!
   const s = r.summary
@@ -30,8 +33,8 @@ export function OverviewPage() {
           {r.scan.source?.type === 'github' && <> @ <a className="link mono" href={r.scan.source.commit_url} target="_blank" rel="noopener noreferrer">{r.scan.source.resolved_ref} ({r.scan.source.commit.slice(0, 12)})</a></>}
           {' '}· scanned {fmtDate(r.scan.finished_at)} in {r.scan.duration_seconds}s · engine {r.scan.engine_version}</>}
         actions={<>
-          <a className="btn-ghost" href={`/api/scans/${scanId}/export/html`}><Download size={15} /> HTML report</a>
-          <a className="btn-ghost" href={`/api/scans/${scanId}/export/json`}><Download size={15} /> JSON</a>
+          <a className="btn-ghost" href={apiUrl(`/api/scans/${scanId}/export/html`)}><Download size={15} /> HTML report</a>
+          <a className="btn-ghost" href={apiUrl(`/api/scans/${scanId}/export/json`)}><Download size={15} /> JSON</a>
           {r.review && <Link to="/agents" className={`chip ${r.review.verdict === 'approved' ? 'bg-ok/10 text-ok' : r.review.verdict === 'rejected' ? 'bg-bad/10 text-bad' : 'bg-warn/10 text-warn'}`} title="Independent Security Reviewer verdict">Reviewer: {r.review.verdict.replace(/_/g, ' ')}</Link>}
           <Link className="btn-primary" to="/findings">Explore findings</Link>
         </>}
@@ -40,6 +43,7 @@ export function OverviewPage() {
       {r.scan.status !== 'complete' && (
         <div className="mb-5">
           <Callout tone="warn" title="Partial result — some data could not be verified">
+            {r.scan.fatal_error && <>{r.scan.fatal_error} </>}
             {s.unverified_packages > 0 && <>{s.unverified_packages} package(s) could not be checked against vulnerability data (shown as <b>Not verified</b>, never as clean). </>}
             {r.coverage.outcomes.some((o) => o.status !== 'parsed') && <>Some manifests were parsed partially or are unsupported — see coverage below.</>}
           </Callout>
@@ -162,4 +166,76 @@ export function OverviewPage() {
       </Drawer>
     </div>
   )
+}
+
+
+function LandingPage() {
+  const { setScanId, refreshScans, reloadResult } = useScan()
+  const { navigate } = useRouter()
+  const [repoUrl, setRepoUrl] = useState('')
+  const [ref, setRef] = useState('')
+  const [status, setStatus] = useState<ScanStatus | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const start = useCallback(async () => {
+    if (!repoUrl.trim()) return
+    setBusy(true)
+    setError(null)
+    setStatus(null)
+    try {
+      const created = await api.post<{ scan_id: string }>('/api/scans/github', { url: repoUrl.trim(), ref: ref.trim() || null, offline: false })
+      const poll = async () => {
+        try {
+          const next = await api.get<ScanStatus>(`/api/scans/${created.scan_id}`)
+          setStatus(next)
+          if (next.status === 'queued' || next.status === 'running') window.setTimeout(poll, 700)
+          else {
+            setBusy(false)
+            if (next.status === 'completed') {
+              await refreshScans()
+              setScanId(created.scan_id)
+              reloadResult()
+            }
+          }
+        } catch (e) {
+          setError((e as Error).message)
+          setBusy(false)
+        }
+      }
+      await poll()
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }, [repoUrl, ref, refreshScans, reloadResult, setScanId, status])
+
+  const running = status?.status === 'queued' || status?.status === 'running'
+  return (
+    <div className="fade-in max-w-5xl mx-auto">
+      <section className="relative overflow-hidden rounded-2xl border border-ink-700 bg-ink-850 px-6 py-12 md:px-12 md:py-16">
+        <div className="absolute -right-24 -top-24 h-72 w-72 rounded-full bg-accent/10 blur-3xl" />
+        <div className="relative max-w-3xl">
+          <div className="chip bg-accent/10 text-accent mb-5">Start with a repository</div>
+          <h1 className="text-3xl md:text-5xl font-semibold tracking-tight text-ink-100 leading-tight">See what is inside your software supply chain.</h1>
+          <p className="mt-4 max-w-2xl text-base md:text-lg leading-7 text-ink-300">Paste a public GitHub repository URL. SENTINEL-SC resolves the exact commit, checks dependencies and CI risks, reconstructs exposure paths, and explains what needs attention.</p>
+          <form className="mt-8 grid gap-3" onSubmit={(e) => { e.preventDefault(); start() }}>
+            <label className="grid gap-1.5"><span className="label">Public GitHub repository URL</span><input autoFocus className="input h-12 text-base" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repository" aria-label="Public GitHub repository URL" /></label>
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"><label className="grid gap-1.5 flex-1"><span className="label">Branch, tag, or commit <span className="normal-case tracking-normal font-normal">(optional)</span></span><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="default branch" aria-label="Branch, tag, or commit" /></label><button type="submit" className="btn-primary h-10 px-5" disabled={busy || !repoUrl.trim()}>{running ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />} {running ? 'Scanning…' : 'Scan repository'}</button></div>
+          </form>
+          <p className="mt-3 text-xs text-ink-500">Public github.com repositories only for now. Private repository connection and authenticated cloning can be added later.</p>
+        </div>
+      </section>
+
+      {error && <div className="mt-4 rounded-lg border border-bad/30 bg-bad/5 px-4 py-3 text-sm text-bad">{error}</div>}
+      {status && <div className="mt-4 card card-pad"><div className="flex items-center justify-between gap-3"><div><div className="text-sm font-semibold text-ink-100">{status.source_name}</div><div className="text-xs text-ink-400 mt-1">{running ? 'Your repository is being analyzed safely.' : status.status === 'completed' ? 'Scan complete. Loading security posture…' : `Scan ${status.status}.`}</div></div><span className="text-sm tabular-nums text-accent">{Math.round(status.progress?.percent ?? (status.status === 'completed' ? 100 : 0))}%</span></div><div className="mt-3 h-2 rounded-full bg-ink-700 overflow-hidden"><div className="h-full bg-accent transition-all" style={{ width: `${status.progress?.percent ?? (status.status === 'completed' ? 100 : 0)}%` }} /></div><div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-ink-400">{(status.progress?.stages || []).slice(0, 4).map((stage) => <span key={stage.key} className="inline-flex items-center gap-1.5">{stage.status === 'done' ? <CheckCircle2 size={13} className="text-ok" /> : stage.status === 'running' ? <Loader2 size={13} className="text-accent animate-spin" /> : <CircleDashed size={13} />}{stage.label}</span>)}</div></div>}
+
+      <div className="grid md:grid-cols-3 gap-4 mt-5"><Feature title="Exact evidence" body="Every result is tied to the resolved commit, package version, file, and source." /><Feature title="Attack paths" body="See how a risky dependency reaches your application instead of treating every finding equally." /><Feature title="Actionable fixes" body="Get verified upgrade candidates, policy verdicts, and review-ready evidence." /></div>
+      <div className="mt-6 flex flex-wrap items-center gap-4 text-sm"><button className="link inline-flex items-center gap-1" onClick={() => navigate('/scan')}>Open advanced scan workspace <ArrowRight size={14} /></button><button className="link inline-flex items-center gap-1" onClick={() => navigate('/docs')}>Read how SENTINEL-SC works <ArrowRight size={14} /></button></div>
+    </div>
+  )
+}
+
+function Feature({ title, body }: { title: string; body: string }) {
+  return <div className="card card-pad"><div className="text-sm font-semibold text-ink-100">{title}</div><p className="text-xs leading-5 text-ink-400 mt-1.5">{body}</p></div>
 }

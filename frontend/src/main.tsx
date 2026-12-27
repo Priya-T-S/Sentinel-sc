@@ -1,7 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import { CommandPalette } from './components/CommandPalette'
 import { Layout } from './components/Layout'
+import { DocsPage } from './pages/Docs'
 import { AgentsPage } from './pages/Agents'
 import { FindingsPage } from './pages/Findings'
 import { GraphPage } from './pages/Graph'
@@ -20,6 +22,7 @@ function Routes() {
   const { path } = useRouter()
   let page
   if (path === '/') page = <OverviewPage />
+  else if (path.startsWith('/docs')) page = <DocsPage />
   else if (path.startsWith('/scan')) page = <ScanPage />
   else if (path.startsWith('/graph')) page = <GraphPage />
   else if (path.startsWith('/findings')) page = <FindingsPage />
@@ -29,7 +32,7 @@ function Routes() {
   else if (path.startsWith('/history')) page = <HistoryPage />
   else if (path.startsWith('/settings')) page = <SettingsPage />
   else page = <EmptyState title="Page not found" action={<Link className="btn-primary" to="/">Go to overview</Link>} />
-  return <Layout>{page}</Layout>
+  return <><Layout>{page}</Layout><CommandPalette /></>
 }
 
 createRoot(document.getElementById('root')!).render(

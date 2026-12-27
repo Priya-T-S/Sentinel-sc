@@ -25,13 +25,15 @@ from typing import Any, Optional
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
+from starlette.middleware.cors import CORSMiddleware
 
 from . import __version__, db, engine, policy, report, sbom, scoring
 from . import review as review_mod
-from .config import DEMO_APP_DIR, FIXTURE_DIR, FRONTEND_DIST, LIMITS
+from .config import ALLOWED_ORIGINS, DEMO_APP_DIR, DEMO_ENABLED, DEMO_DIR, FIXTURE_DIR, FRONTEND_DIST, HOSTED, LIMITS
 from .intel import load_fixture
 from .agents import AGENTS
 from .github import GitHubImportError, fetch_repository, parse_github_url
+from .github_history import fetch_history
 from .jobs import JobManager, QueueFull
 from .models import SEVERITY_ORDER
 from .parsers import COVERAGE, is_cyclonedx_name
@@ -52,17 +54,26 @@ jobs = JobManager()
 async def lifespan(_app):
     db.init()
     db.mark_interrupted()
-    snap = FIXTURE_DIR / "intel-snapshot.json"
-    if snap.exists():
-        try:
-            load_fixture(snap)
-        except (OSError, ValueError, KeyError):
-            log.warning("could not load intelligence fixture")
+    if DEMO_ENABLED:
+        snap = FIXTURE_DIR / "intel-snapshot.json"
+        if snap.exists():
+            try:
+                load_fixture(snap)
+            except (OSError, ValueError, KeyError):
+                log.warning("could not load intelligence fixture")
     yield
 
 
 app = FastAPI(title="SENTINEL-SC", version=__version__, docs_url="/api/docs", redoc_url=None,
               openapi_url="/api/openapi.json", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=sorted(ALLOWED_ORIGINS),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Sentinel-Client"],
+)
 
 
 # --------------------------------------------------------------------------- middleware
@@ -180,7 +191,7 @@ def meta():
                         "severity_bands": scoring.SEV_BAND, "heuristic_bands": scoring.HEUR_BAND},
             "upload": {"accepted": [".zip", "CycloneDX .json", *sorted(MANIFEST_NAMES), "requirements*.txt"],
                        "max_bytes": LIMITS.max_upload_bytes},
-            "demo_available": DEMO_APP_DIR.is_dir()}
+            "demo_available": DEMO_ENABLED and DEMO_APP_DIR.is_dir()}
 
 
 # --------------------------------------------------------------------------- scans
@@ -245,6 +256,7 @@ async def create_scan(file: UploadFile = File(...), offline: bool = Form(False))
 class GitHubScan(BaseModel):
     url: str = Field(..., max_length=400)
     ref: Optional[str] = Field(default=None, max_length=200)
+    archive_dir: Optional[str] = Field(default=None, max_length=500)
     offline: bool = False
 
 
@@ -262,8 +274,17 @@ def create_github_scan(body: GitHubScan):
         raise HTTPException(409, "Offline mode is on: scanning a GitHub URL needs network access. Turn offline mode off, "
                                  "or download the repository ZIP and upload it.")
 
+    archive_dir = None
+    if body.archive_dir and body.archive_dir.strip():
+        if HOSTED:
+            raise HTTPException(400, "archive_dir is only available for local development.")
+        candidate = os.path.realpath(os.path.expandvars(os.path.expanduser(body.archive_dir.strip())))
+        if not os.path.isabs(candidate) or not os.path.isdir(candidate):
+            raise HTTPException(400, "Archive folder must be an existing local directory path.")
+        archive_dir = candidate
+
     def make(progress=None):
-        src, _meta = fetch_repository(ref, progress)
+        src, _meta = fetch_repository(ref, progress, archive_dir=archive_dir)
         return src
     try:
         scan_id, dedup = jobs.submit(make, source_name=f"github.com/{ref.slug}" + (f"@{ref.ref}" if ref.ref else ""),
@@ -274,8 +295,20 @@ def create_github_scan(body: GitHubScan):
     return {"scan_id": scan_id, "deduplicated": dedup, "repository": ref.slug, "ref": ref.ref}
 
 
+@app.get("/api/github/history")
+def github_history(repository: str = Query(..., min_length=3, max_length=400)):
+    """Return bounded public GitHub commits, contributors, and PR merge context."""
+    try:
+        return fetch_history(repository)
+    except GitHubImportError as exc:
+        db.log_event("github_history_failed", str(exc)[:200])
+        raise HTTPException(400, str(exc))
+
+
 @app.post("/api/demo/scan")
 def demo_scan(offline: bool = Query(False)):
+    if not DEMO_ENABLED:
+        raise HTTPException(404, "Demo routes are disabled.")
     if not DEMO_APP_DIR.is_dir():
         raise HTTPException(404, "Demo project not found.")
     key = b"demo:" + str(sorted((p.name, p.stat().st_mtime) for p in DEMO_APP_DIR.rglob("*") if p.is_file())).encode()
@@ -290,7 +323,8 @@ def demo_scan(offline: bool = Query(False)):
 @app.post("/api/demo/pr-review")
 def demo_pr_review(offline: bool = Query(False)):
     """Scan the PR-review demo: base (main branch) and head (a risky pull request)."""
-    from .config import DEMO_DIR
+    if not DEMO_ENABLED:
+        raise HTTPException(404, "Demo routes are disabled.")
     ids = {}
     for sub in ("base", "head"):
         d = DEMO_DIR / "pr-review" / sub
@@ -307,6 +341,8 @@ def demo_pr_review(offline: bool = Query(False)):
 
 @app.post("/api/demo/reset")
 def demo_reset():
+    if not DEMO_ENABLED:
+        raise HTTPException(404, "Demo routes are disabled.")
     removed = db.scan_purge(demo_only=True)
     snap = FIXTURE_DIR / "intel-snapshot.json"
     loaded = load_fixture(snap) if snap.exists() else None
@@ -446,19 +482,46 @@ def scan_graph(scan_id: str, mode: str = Query("risky", pattern="^(risky|full)$"
         nodes = [n for n in nodes if n["id"] in keep][:1500]
         ids = {n["id"] for n in nodes}
         edges = [e for e in edges if e["from"] in ids and e["to"] in ids]
+    from .models import SEVERITY_ORDER as _SEV
+    REACH_RANK = {"symbol_call": 5, "imported": 4, "transitive_imported": 3, "unknown": 2, "transitive": 1, "declared_not_imported": 0}
+    by_pkg: dict[str, list] = {}
+    for f in res["findings"]:
+        if f.get("package_id"):
+            by_pkg.setdefault(f["package_id"], []).append(f)
+    file_times = (res.get("coverage") or {}).get("file_times") or {}
     out_nodes = []
     for n in nodes:
         if n["type"] == "root":
             out_nodes.append({"id": n["id"], "type": "root", "name": n["name"], "ecosystem": n["ecosystem"], "depth": 0,
-                              "manifest": n.get("manifest")})
+                              "manifest": n.get("manifest"), "lockfile": n.get("lockfile"),
+                              "modified": file_times.get(n.get("lockfile") or "") or file_times.get(n.get("manifest") or "")})
             continue
         p = pk.get(n["id"], {})
+        fs = by_pkg.get(n["id"], [])
+        top = max(fs, key=lambda f: ((f["scores"].get("priority") or -1), _SEV.get(f["severity"], -1)), default=None)
+        reach = max(((f.get("reachability") or {}).get("level") for f in fs if f["kind"] == "vulnerability"),
+                    key=lambda lv: REACH_RANK.get(lv or "", -1), default=None)
+        locs = p.get("locations") or []
+        where = next((x for x in locs if x["kind"] in ("declared", "locked")), locs[0] if locs else None)
         out_nodes.append({"id": n["id"], "type": "package", "name": p.get("name"), "version": p.get("version"),
                           "ecosystem": p.get("ecosystem"), "direct": p.get("direct"), "scope": p.get("scope"),
                           "depth": p.get("depth"), "max_severity": p.get("max_severity"),
                           "vulnerability_count": p.get("vulnerability_count", 0), "signal_count": p.get("signal_count", 0),
-                          "priority": (p.get("risk") or {}).get("priority"), "vuln_status": p.get("vuln_status"),
-                          "dependents": p.get("dependents")})
+                          "priority": (p.get("risk") or {}).get("priority"), "priority_bucket": (p.get("risk") or {}).get("priority_bucket"),
+                          "vuln_status": p.get("vuln_status"), "dependents": p.get("dependents"),
+                          # hover details
+                          "file": where["file"] if where else (p.get("source_file") or "").split(", ")[0],
+                          "line": where["line"] if where else None,
+                          "location_kind": where["kind"] if where else None,
+                          "modified": where.get("modified") if where else None,
+                          "published": (p.get("registry") or {}).get("published"),
+                          "top_issue": {"id": (top.get("advisory") or {}).get("id") or top.get("signal"), "title": top["title"],
+                                        "severity": top["severity"], "kind": top["kind"]} if top else None,
+                          "reach": reach,
+                          "has_call_site": any(x["kind"] == "call" for x in locs),
+                          "provenance": (p.get("provenance") or {}).get("status"),
+                          "install_script": bool(p.get("has_install_script")),
+                          "source_type": p.get("source_type")})
     return {"mode": mode, "total_nodes": len(res["graph"]["nodes"]), "nodes": out_nodes, "edges": edges}
 
 
@@ -653,9 +716,9 @@ def providers():
     if latest:
         res = jobs.result(latest["id"])
         status = {"scan_id": latest["id"], "finished_at": latest["finished_at"], "providers": res["providers"] if res else None}
-    snap = FIXTURE_DIR / "intel-snapshot.json"
+    snap = FIXTURE_DIR / "intel-snapshot.json" if DEMO_ENABLED else None
     fixture = None
-    if snap.exists():
+    if snap and snap.exists():
         try:
             d = json.loads(snap.read_text(encoding="utf-8"))
             fixture = {"created_at": d.get("created_at"), "entries": len(d.get("entries", {})), "description": d.get("description")}

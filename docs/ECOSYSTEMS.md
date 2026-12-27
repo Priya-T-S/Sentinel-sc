@@ -8,12 +8,12 @@ silently treated as clean.
 |---|---|---|---|---|---|---|
 | npm | `package-lock.json` / `npm-shrinkwrap.json` v1–v3 | **Full** | ✔ | ✔ incl. nested copies, links | ✔ | dev/optional/peer, `hasInstallScript` |
 | npm | `yarn.lock` v1 and berry | **Full** | ✔ | ✔ | ✔ | dev/runtime inferred from package.json |
-| npm | `pnpm-lock.yaml` v5/v6/v9 | Partial | ✔ | ✔ | ✔ | only the root importer is a component |
-| npm | `package.json` without lockfile | Partial | exact pins only | direct only | — | ranges unverified; "missing lockfile" finding |
+| npm | `pnpm-lock.yaml` v5/v6/v9 | **Full** | ✔ | ✔ | ✔ | every importer (workspace member) is a component; `link:` workspace packages become nodes |
+| npm | `package.json` without lockfile | Partial | exact pins only | direct only | — | ranges checked at the newest allowed release (labelled); "missing lockfile" finding — except for workspace members covered by a root pnpm/npm/yarn lockfile |
 | npm | `.npmrc` | Config | — | — | — | scoped registries, literal tokens |
 | PyPI | `poetry.lock` + `pyproject.toml` | **Full** | ✔ | ✔ | ✔ | |
 | PyPI | `Pipfile.lock` | Partial | ✔ | ✘ (format has none) | ✔ | direct from `Pipfile` if present |
-| PyPI | `requirements*.txt`, `constraints*.txt` | Partial | `==` pins | pip-compile `# via` only | `--hash` | `-r`/`-c` (bounded, cannot escape repo), index URLs, VCS refs |
+| PyPI | `requirements*.txt`, `constraints*.txt` | Partial | `==` pins | pip-compile `# via` only | `--hash` | `-r`/`-c` (bounded, cannot escape repo), index URLs, VCS refs; ranges checked at the newest allowed release (labelled *resolved from range*) |
 | PyPI | `pyproject.toml` without lock | Partial | exact pins only | direct only | — | |
 | PyPI | `setup.py`, `setup.cfg` | Unsupported | | | | setup.py is code and is never run |
 | Go | `go.mod` + `go.sum` | Partial | ✔ | direct ✔, indirect parents unknown | ✔ `h1:` | `replace` noted |
@@ -66,3 +66,17 @@ silently treated as clean.
 - PyPI: PEP 440 via `packaging`. Maven: qualifier ordering and `[a,b)` ranges. NuGet: 4-part + prerelease.
 - OSV `SEMVER`/`ECOSYSTEM` ranges evaluated locally (`introduced`/`fixed`/`last_affected`/`limit`, explicit versions);
   `GIT`-only ranges are "could not be evaluated", never "safe".
+
+## Workspaces (monorepos)
+pnpm (`pnpm-workspace.yaml` / lockfile importers), npm (`workspaces` + `package-lock.json`) and yarn (`workspaces`)
+monorepos keep one lockfile at the root. Each member `package.json` is parsed as a **workspace member**: it becomes a
+component, its exact versions come from the root lockfile, and it is *not* reported as "missing lockfile" or
+"unpinned". Internal packages (`workspace:*` / `link:`) are graph nodes of type `workspace`; they are never matched
+against advisories or checked for typosquatting.
+
+## Range-only dependencies
+When a dependency has only a range (e.g. `fastapi>=0.115` in requirements.txt, no lockfile), SENTINEL-SC (online)
+picks the newest non-yanked, non-deprecated, non-prerelease release that satisfies the range — what a fresh install
+would get today — and checks that version against OSV. The result is labelled *resolved from range*, findings carry
+`verified: false` and medium confidence, and the "not pinned" hygiene warning remains, because a later install may
+resolve differently. Offline, these stay *Not verified*.

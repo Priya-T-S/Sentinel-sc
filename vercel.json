@@ -1,0 +1,43 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "backend": {
+      "root": "backend",
+      "framework": "fastapi",
+      "entrypoint": "sentinel.app:app"
+    },
+    "demo-app": {
+      "root": "demo/demo-app",
+      "framework": "express",
+      "entrypoint": "src/server.js"
+    },
+    "base": {
+      "root": "demo/pr-review/base",
+      "framework": "express",
+      "entrypoint": "src/server.js"
+    },
+    "head": {
+      "root": "demo/pr-review/head",
+      "framework": "express",
+      "entrypoint": "src/server.js"
+    },
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "backend"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ]
+}

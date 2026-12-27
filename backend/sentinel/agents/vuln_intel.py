@@ -18,6 +18,62 @@ def _iso(ts):
     return iso(ts)
 
 
+MAX_RANGE_CHECKS = 150
+
+
+def _check_ranges(b: Board, pr) -> list[dict]:
+    """Packages declared only with a range (no lockfile pin): check the version a fresh install would get today
+    (newest non-yanked, non-prerelease release that satisfies the range). Clearly labelled; never 'verified'."""
+    from .. import versions as V
+    from ..models import Package
+    todo = [p for p in b.graph.packages.values()
+            if b.pkg_info.get(p.id, {}).get("vuln_status_code") == "no_exact_version" and p.ecosystem in ("PyPI", "npm")
+            and p.source_type == "registry" and p.declared_spec is not None][:MAX_RANGE_CHECKS]
+    if not todo:
+        return []
+    resolved: dict[str, str] = {}
+    for p in todo:
+        meta, _origin, _ts = (reg.pypi_metadata if p.ecosystem == "PyPI" else reg.npm_metadata)(b.ictx, p.name)
+        if not meta or not meta.get("versions"):
+            continue
+        spec = p.declared_spec or ""
+        ok = [v for v, d in meta["versions"].items() if not d.get("yanked") and not d.get("deprecated")
+              and not V.is_prerelease(p.ecosystem, v) and V.satisfies(p.ecosystem, v, spec) is True]
+        best = V.sort_versions(p.ecosystem, ok)[-1:] if ok else []
+        if best:
+            resolved[p.id] = best[0]
+    if not resolved:
+        return []
+    q = osv_provider.query_versions(b.ictx, [(b.graph.packages[pid].ecosystem, b.graph.packages[pid].name, v) for pid, v in resolved.items()])
+    ids = sorted({i for r in q.values() for i in (r["ids"] or [])})
+    details = osv_provider.fetch_vulns(b.ictx, ids)
+    out = []
+    for pid, ver in resolved.items():
+        p = b.graph.packages[pid]
+        r = q.get((p.ecosystem, p.name, ver)) or {"ids": None}
+        if r["ids"] is None:
+            continue
+        info = b.pkg_info[pid]
+        info.update(vuln_status="checked", vuln_status_code="resolved_from_range", resolved_version=ver,
+                    osv_origin=r["origin"], osv_checked_at=_iso(r.get("fetched_at")),
+                    vuln_status_reason=f"No exact pin: checked {ver}, the newest release allowed by '{p.declared_spec or 'any'}' "
+                                       f"(what a fresh install would get today). Pin or lock it to make the result exact.")
+        probe = Package(ecosystem=p.ecosystem, name=p.name, version=ver, source_file=p.source_file, version_exact=False,
+                        direct=p.direct, scope=p.scope)
+        for f in vulns.match_package(probe, r["ids"], details, r["origin"], r.get("fetched_at")):
+            f["package_id"] = pid
+            f["verified"] = False            # applies to the resolved version, not a confirmed installed one
+            f["confidence"] = "medium"
+            f["resolved_from_range"] = {"spec": p.declared_spec, "version": ver}
+            f["evidence"].insert(0, {"observation": f"{p.name} is declared as '{p.declared_spec}' with no lockfile pin; this advisory "
+                                                    f"affects {ver}, the version a fresh install resolves to today.",
+                                     "source": "Registry release list + OSV", "origin": "computed"})
+            out.append(f)
+    b.say(NAME, "orchestrator", f"Checked {len(resolved)} range-only package(s) at the version a fresh install would get; "
+                                f"{len(out)} advisory finding(s).")
+    return out
+
+
 def run(b: Board) -> dict:
     pr = b.progress
     pr.start("osv")
@@ -51,6 +107,7 @@ def run(b: Board) -> dict:
         else:
             info["vuln_status_reason"] = f"Ecosystem '{p.ecosystem}' not covered by the vulnerability provider."
         b.pkg_info[p.id] = info
+    findings.extend(_check_ranges(b, pr))
     pr.done("advisories", f"{len(findings)} finding(s) after alias merge")
 
     # ---- exploitation evidence

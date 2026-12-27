@@ -14,9 +14,19 @@ FIXTURE_DIR = DEMO_DIR / "fixtures"
 FRONTEND_DIST = PROJECT_DIR / "frontend" / "dist"
 
 
+def _csv_env(name: str, default: str) -> frozenset[str]:
+    return frozenset(value.strip() for value in os.environ.get(name, default).split(",") if value.strip())
+
+
+DEMO_ENABLED = os.environ.get("SENTINEL_ENABLE_DEMO", "true").strip().lower() in {"1", "true", "yes", "on"}
+HOSTED = os.environ.get("SENTINEL_HOSTED", "").strip().lower() in {"1", "true", "yes", "on"} or bool(os.environ.get("RENDER_SERVICE_TYPE"))
+ALLOWED_ORIGINS = _csv_env("SENTINEL_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+
+
 @dataclass(frozen=True)
 class Limits:
     max_upload_bytes: int = 50 * 1024 * 1024          # compressed upload
+    max_github_archive_bytes: int = 100 * 1024 * 1024 # compressed public GitHub archive
     max_uncompressed_bytes: int = 200 * 1024 * 1024   # total bytes actually read from an archive
     max_file_bytes: int = 8 * 1024 * 1024             # any single file
     max_archive_entries: int = 50_000

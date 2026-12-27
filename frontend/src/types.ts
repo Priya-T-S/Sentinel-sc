@@ -123,6 +123,7 @@ export interface PackageInfo {
   registry: null | { available: boolean; origin: string; retrieved_at?: string; created?: string; latest?: string; published?: string; license?: string; description?: string; repository?: string; maintainers?: string[]; deprecated?: string | null; version_count?: number; recent_versions?: { version: string; published: string }[] }
   imported_in: { file: string; line: number; is_test: boolean }[]
   provenance?: Provenance | null
+  locations?: CodeLocation[]
   dependents: number
   dependencies: number
 }
@@ -247,6 +248,21 @@ export interface ScanStatus extends ScanRow {
 export interface GraphNode {
   id: string; type: 'root' | 'package'; name: string; version?: string | null; ecosystem: string; direct?: boolean; scope?: string
   depth: number | null; max_severity?: Severity | null; vulnerability_count?: number; signal_count?: number; priority?: number | null; vuln_status?: string; dependents?: number; manifest?: string
+  lockfile?: string | null; priority_bucket?: string
+  file?: string; line?: number | null; location_kind?: string | null; modified?: string | null; published?: string | null
+  top_issue?: { id: string; title: string; severity: Severity; kind: string } | null
+  reach?: string | null; has_call_site?: boolean; provenance?: string | null; install_script?: boolean; source_type?: string
+}
+
+export interface CodeLocation {
+  kind: 'call' | 'signal' | 'declared' | 'locked' | 'import'
+  file: string
+  line: number
+  modified?: string | null
+  symbol?: string
+  findings?: string[]
+  test?: boolean
+  excerpt?: { n: number; text: string }[]
 }
 export interface GraphEdge { from: string; to: string; relation: string; spec: string | null; scope: string | null }
 
@@ -291,4 +307,56 @@ export interface Provenance {
   digest_source?: string
   declared_repository?: string
   origin?: string
+}
+
+
+export interface GitHubActor {
+  login: string
+  name: string
+  avatar_url?: string | null
+  html_url?: string | null
+}
+
+export interface GitHubContributor extends GitHubActor {
+  contributions: number
+}
+
+export interface GitHubCommit {
+  sha: string
+  short_sha: string
+  message: string
+  author: GitHubActor | null
+  committer: GitHubActor | null
+  committed_at: string | null
+  authored_at: string | null
+  additions: number
+  deletions: number
+  total_changes: number
+  files_changed: number
+  html_url: string
+}
+
+export interface GitHubPullRequest {
+  number: number
+  title: string
+  state: string
+  draft: boolean
+  author: GitHubActor | null
+  merged_by: GitHubActor | null
+  created_at: string | null
+  updated_at: string | null
+  closed_at: string | null
+  merged_at: string | null
+  additions: number
+  deletions: number
+  changed_files: number
+  html_url: string
+}
+
+export interface GitHubHistory {
+  repository: { full_name: string; name: string; description: string | null; html_url: string; default_branch: string | null; visibility: string; stars: number; forks: number; open_issues: number; updated_at: string | null }
+  summary: { commits_loaded: number; contributors_loaded: number; pull_requests_loaded: number; merged_pull_requests: number; open_pull_requests: number | null; activity_window: string }
+  contributors: GitHubContributor[]
+  commits: GitHubCommit[]
+  pull_requests: GitHubPullRequest[]
 }

@@ -62,6 +62,7 @@ class JobManager:
         timer = threading.Timer(LIMITS.scan_timeout_seconds, cancel.set)
         timer.daemon = True
         timer.start()
+        src = None
         try:
             def fetch_progress(msg: str):
                 if cancel.is_set():
@@ -78,7 +79,7 @@ class JobManager:
             status = "failed" if result["scan"]["status"] == "failed" else "completed"
             db.scan_update(scan_id, status=status, finished_at=time.time(), summary_json=json.dumps(_brief(result)),
                            result_json=json.dumps(result, separators=(",", ":")),
-                           error=result["scan"].get("fatal_error") or ("No supported manifests found." if status == "failed" else None))
+                           error=result["scan"].get("fatal_error") or ("No supported dependency manifest found. Add a requirements.txt, pyproject.toml, package.json, package-lock.json, pnpm-lock.yaml, yarn.lock, go.mod, Cargo.toml/Cargo.lock, pom.xml, Gradle lockfile, packages.lock.json, or CycloneDX JSON SBOM." if status == "failed" else None))
             job["status"] = status
             self._remember(scan_id, result)
         except engine.ScanCancelled:
@@ -93,6 +94,11 @@ class JobManager:
             db.scan_update(scan_id, status="failed", finished_at=time.time(), error=msg)
             db.log_event("scan_failed", f"scan={scan_id} ref={ref} type={exc.__class__.__name__}")
         finally:
+            if src is not None:
+                try:
+                    src.close()
+                except Exception:
+                    log.warning("could not close scan source", exc_info=True)
             timer.cancel()
             retention = db.get_settings().get("retention_days")
             if isinstance(retention, (int, float)) and retention > 0:

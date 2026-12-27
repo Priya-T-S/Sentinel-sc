@@ -78,8 +78,13 @@ def run(b: Board) -> dict:
     sigs: list[dict] = []
     for i, p in enumerate(graph.packages.values()):
         meta, origin, _ = b.pkg_meta.get(p.id, (None, "unavailable", None))
+        pv = b.pkg_prov.get(p.id) or {}
         for s in heuristics.analyze_package(p, graph, meta, origin, b.src) + heuristics.source_signals(p, b.src):
             s["package_id"] = p.id
+            if s["signal"] == "publisher_change" and pv.get("status") == "verified":
+                # e.g. a project moving to automated CI publishing: the new release is provably built from its repo
+                s["severity"], s["confidence"] = "info", "low"
+                s["observation"] += f" This version has verified build provenance from {pv.get('repository')}, so the change is consistent with automated CI publishing."
             sigs.append(s)
         if i % 50 == 0:
             pr.sub("heuristics", i, len(graph.packages))

@@ -1,5 +1,6 @@
 import { AlertTriangle, BadgeCheck, CheckCircle2, CircleHelp, Search, ShieldX, XCircle } from 'lucide-react'
 import { useState } from 'react'
+import { LocationsExplorer } from '../components/CodeView'
 import { FindingDetail } from '../components/FindingDetail'
 import { PageHeader } from '../components/Layout'
 import { useScanGuard } from '../components/NoScan'
@@ -137,6 +138,12 @@ function PackageDetail({ id }: { id: string }) {
       </div>
 
       {p.provenance && p.provenance.status !== 'absent' && <ProvenanceCard pv={p.provenance} name={p.name} version={p.version} />}
+
+      {p.locations && p.locations.length > 0 && (
+        <Card title="Where it lives in your repository" subtitle="Declaration, lockfile entry, imports and vulnerable calls — exact lines captured at scan time (secrets redacted).">
+          <LocationsExplorer locations={p.locations} title={`Locations of ${p.name}`} />
+        </Card>
+      )}
 
       <Card title="Explicit uncertainty" subtitle="What SENTINEL-SC could not establish for this package">
         {unknowns.length ? <ul className="list-disc pl-5 text-sm text-ink-300 space-y-1">{unknowns.map((u, i) => <li key={i}>{u}</li>)}</ul> : <p className="text-sm text-ink-400">No major gaps for this package.</p>}

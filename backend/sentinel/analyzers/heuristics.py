@@ -17,7 +17,7 @@ from .. import versions
 from ..intel.registry import days_since, host_of
 from ..models import DependencyGraph, Package
 from ..reposource import RepoSource
-from .popular import POPULAR
+from .popular import NPM_POPULAR_SCOPES, POPULAR
 
 DEFAULT_REGISTRY = {"npm": {"registry.npmjs.org", "registry.yarnpkg.com", "registry.npmmirror.com"},
                     "PyPI": {"pypi.org", "files.pythonhosted.org"}}
@@ -67,14 +67,23 @@ def typosquat_target(ecosystem: str, name: str) -> Optional[tuple[str, str]]:
     pop = POPULAR.get(ecosystem)
     if not pop or name in pop:
         return None
-    bare = name.split("/", 1)[1] if name.startswith("@") and "/" in name else name
+    if ecosystem == "npm" and name.startswith("@") and "/" in name:
+        # Scoped names belong to an organisation; "@types/react" or "@acme/core" are not typos of "react" or "cors".
+        # Only a scope that imitates a well-known scope (e.g. "@bable/core") is a typosquat signal.
+        scope = name[1:].split("/", 1)[0].lower()
+        if scope in NPM_POPULAR_SCOPES:
+            return None
+        for ps in NPM_POPULAR_SCOPES:
+            if abs(len(ps) - len(scope)) <= 2 and len(ps) >= 4:
+                d = _dl_distance(scope, ps, 2)
+                if d == 1 or (d == 2 and len(ps) >= 8) or _skeleton(scope) == _skeleton(ps):
+                    return f"@{ps}/{name.split('/', 1)[1]}", f"scope '@{scope}' resembles the well-known scope '@{ps}'"
+        return None
+    bare = name
     if len(bare) < 4:
         return None
     for p in pop:
-        if p == bare:
-            # scope squatting: "@evil/lodash" mirrors unscoped "lodash"
-            return (p, "scoped copy of a popular unscoped package name") if name.startswith("@") else None
-        if abs(len(p) - len(bare)) > 2:
+        if p.startswith("@") or abs(len(p) - len(bare)) > 2:
             continue
         d = _dl_distance(bare.lower(), p.lower(), 2)
         if d == 1 or (d == 2 and len(p) >= 8):
@@ -150,7 +159,8 @@ def analyze_package(pkg: Package, graph: DependencyGraph, meta: Optional[dict], 
     vmeta = (meta or {}).get("versions", {}).get(pkg.version or "", {}) if meta else {}
 
     # ---- typosquatting
-    t = typosquat_target(pkg.ecosystem, pkg.name)
+    # The project's own workspace packages are not third-party look-alikes.
+    t = typosquat_target(pkg.ecosystem, pkg.name) if pkg.source_type != "workspace" else None
     if t:
         target, why = t
         # Name similarity alone is weak. Escalate only when corroborated by other evidence.

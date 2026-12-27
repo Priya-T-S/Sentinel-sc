@@ -1,6 +1,6 @@
 import { ArrowRight, Beaker, Download, FlaskConical, GitPullRequest, Wrench } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, apiUrl } from '../api'
 import { PageHeader } from '../components/Layout'
 import { useScanGuard } from '../components/NoScan'
 import { Callout, Card, CopyButton, DiffView, EmptyState, ErrorState, FixConfBadge, Loading, PathView, SEV_STYLE, SeverityBadge, StateBadge } from '../components/ui'
@@ -36,8 +36,8 @@ export function RemediationPage() {
       <PageHeader title="Remediation center"
         subtitle="Fixes are grounded in advisory fixed versions, re-checked against OSV, and checked against declared ranges and parent constraints. Nothing is applied to your repository."
         actions={<>
-          {combined.length > 0 && <a className="btn-ghost" href={`/api/scans/${scanId}/export/patch`}><Download size={15} /> Patch (.diff)</a>}
-          <a className="btn-ghost" href={`/api/scans/${scanId}/export/html`}><Download size={15} /> Remediation report</a>
+          {combined.length > 0 && <a className="btn-ghost" href={apiUrl(`/api/scans/${scanId}/export/patch`)}><Download size={15} /> Patch (.diff)</a>}
+          <a className="btn-ghost" href={apiUrl(`/api/scans/${scanId}/export/html`)}><Download size={15} /> Remediation report</a>
           <button className="btn-primary" onClick={() => runWhatIf()} disabled={wiLoading || !plans.length}><FlaskConical size={15} /> {wiLoading ? 'Simulating…' : 'Simulate all fixes'}</button>
         </>} />
 

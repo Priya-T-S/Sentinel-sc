@@ -80,13 +80,21 @@ class RepoSource:
     def exists(self, path: str) -> bool:
         return path in self._index()
 
+    def mtime(self, path: str) -> Optional[str]:
+        """Last-modification time of a file as ISO-8601, or None if the input does not record it."""
+        return None
+
     def _index(self) -> set:
         raise NotImplementedError
 
+    def close(self) -> None:
+        """Release source resources and remove any temporary backing files."""
+        return None
+
 
 class ZipSource(RepoSource):
-    def __init__(self, data: bytes, name: str = "upload.zip"):
-        if len(data) > LIMITS.max_upload_bytes:
+    def __init__(self, data: bytes, name: str = "upload.zip", max_bytes: Optional[int] = None):
+        if len(data) > (max_bytes or LIMITS.max_upload_bytes):
             raise UnsafeInputError("Archive exceeds the maximum upload size.")
         self.name = name
         self.report = SourceReport()
@@ -94,8 +102,34 @@ class ZipSource(RepoSource):
             self._zf = zipfile.ZipFile(io.BytesIO(data))
         except (zipfile.BadZipFile, ValueError, OSError) as exc:
             raise UnsafeInputError("File is not a valid ZIP archive.") from exc
+        self._temporary_path: Optional[str] = None
         self._members: dict[str, zipfile.ZipInfo] = {}
         self._total_read = 0
+        self._validate_members()
+
+    @classmethod
+    def from_path(cls, path: str, name: str = "archive.zip", max_bytes: Optional[int] = None) -> "ZipSource":
+        """Open a validated ZIP from a temporary local path without copying it into memory."""
+        self = cls.__new__(cls)
+        self.name = name
+        self.report = SourceReport()
+        self._temporary_path = path
+        try:
+            if os.path.getsize(path) > (max_bytes or LIMITS.max_upload_bytes):
+                raise UnsafeInputError("Archive exceeds the maximum archive size.")
+            self._zf = zipfile.ZipFile(path)
+        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+            raise UnsafeInputError("File is not a valid ZIP archive.") from exc
+        self._members = {}
+        self._total_read = 0
+        try:
+            self._validate_members()
+        except Exception:
+            self.close()
+            raise
+        return self
+
+    def _validate_members(self):
         infos = self._zf.infolist()
         if len(infos) > LIMITS.max_archive_entries:
             raise UnsafeInputError(f"Archive has more than {LIMITS.max_archive_entries} entries.")
@@ -128,6 +162,20 @@ class ZipSource(RepoSource):
         self._strip_single_top_dir()
         self.report.files_seen = len(self._members)
 
+    def close(self) -> None:
+        try:
+            self._zf.close()
+        except (AttributeError, OSError):
+            pass
+        if self._temporary_path:
+            try:
+                os.unlink(self._temporary_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+            self._temporary_path = None
+
     def _strip_single_top_dir(self):
         """GitHub-style archives wrap everything in one top-level folder; strip it."""
         tops = {p.split("/", 1)[0] for p in self._members}
@@ -140,6 +188,16 @@ class ZipSource(RepoSource):
 
     def list_files(self) -> list[str]:
         return sorted(self._members)
+
+    def mtime(self, path: str) -> Optional[str]:
+        info = self._members.get(path)
+        if info is None:
+            return None
+        try:  # ZIP stores local wall-clock time without a zone (GitHub archives: commit time)
+            from datetime import datetime
+            return datetime(*info.date_time).isoformat(timespec="seconds")
+        except (ValueError, TypeError):
+            return None
 
     def read_bytes(self, path: str, max_bytes: Optional[int] = None) -> Optional[bytes]:
         info = self._members.get(path)
@@ -202,6 +260,16 @@ class DirSource(RepoSource):
 
     def list_files(self) -> list[str]:
         return sorted(self._files)
+
+    def mtime(self, path: str) -> Optional[str]:
+        if path not in self._set:
+            return None
+        try:
+            from datetime import datetime, timezone
+            st = os.lstat(os.path.join(self.root, path))
+            return datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds")
+        except OSError:
+            return None
 
     def read_bytes(self, path: str, max_bytes: Optional[int] = None) -> Optional[bytes]:
         if path not in self._set:

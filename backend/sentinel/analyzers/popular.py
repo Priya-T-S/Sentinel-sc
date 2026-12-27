@@ -38,4 +38,11 @@ pyjwt oauthlib requests-oauthlib python-dotenv gunicorn openpyxl xlrd tabulate
 decorator networkx sympy simplejson ujson orjson msgpack dill cloudpickle joblib
 """.split()
 
+# Well-known npm scopes (organisations). A scoped package is only suspicious if its SCOPE imitates one of these.
+NPM_POPULAR_SCOPES = """
+babel types angular vue nestjs aws-sdk google-cloud azure tanstack mui emotion reduxjs testing-library capacitor
+ionic prisma vitejs tailwindcss esbuild rollup swc sentry octokit radix-ui storybook typescript-eslint eslint jest
+microsoft firebase supabase apollo graphql-tools nx angular-devkit svelte sveltejs nuxt vercel next astrojs remix-run
+""".split()
+
 POPULAR = {"npm": set(NPM_POPULAR), "PyPI": set(PYPI_POPULAR)}

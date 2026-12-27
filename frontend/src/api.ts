@@ -6,13 +6,20 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+
+export function apiUrl(url: string): string {
+  if (!API_BASE_URL || !url.startsWith('/api/')) return url
+  return `${API_BASE_URL}${url}`
+}
+
 async function request<T>(method: string, url: string, body?: unknown, isForm = false): Promise<T> {
   const headers: Record<string, string> = {}
   if (method !== 'GET') headers['X-Sentinel-Client'] = 'web'
   if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
   let res: Response
   try {
-    res = await fetch(url, {
+    res = await fetch(apiUrl(url), {
       method,
       headers,
       body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),

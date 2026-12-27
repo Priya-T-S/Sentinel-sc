@@ -48,6 +48,49 @@ def _entropy(s: str) -> float:
     return -sum(v / len(s) * math.log2(v / len(s)) for v in c.values()) if s else 0.0
 
 
+# Default values / placeholders for local development - not leaked secrets.
+DEFAULT_CREDENTIALS = {"postgres", "password", "passwd", "admin", "root", "guest", "test", "user", "pass", "secret",
+                       "changeme", "change-me", "example", "minioadmin", "mysql", "redis", "rabbitmq", "sa", "default",
+                       "letmein", "dev", "development", "local", "demo"}
+LOCAL_HOSTS = re.compile(r"@(localhost|127\.0\.0\.1|0\.0\.0\.0|db|database|postgres|postgresql|mysql|mariadb|redis|mongo|mongodb|"
+                         r"minio|rabbitmq|host|hostname|example\.com|\[::1\])\b", re.I)
+# HTML autocomplete tokens and other UI strings that look like assignments to "password"
+NOT_SECRETS = {"new-password", "current-password", "one-time-code", "username", "password", "email", "off", "on",
+               "text", "hidden", "submit"}
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|fixtures?|e2e|examples?|samples?|demo|scripts)(/|$)|(^|/)test_[^/]*$|\.(test|spec)\.[a-z]+$", re.I)
+SECRET_NAME = re.compile(r"(SECRET|PASSWORD|PASSWD|PWD\b|TOKEN|API_?KEY|PRIVATE_?KEY|SIGNING_?KEY|CREDENTIALS?|AUTH_?KEY)", re.I)
+NOT_SECRET_NAME = re.compile(r"(_FILE|_PATH|_URL|_URI|_HOST|_USER|_USERNAME|_NAME|_ID|_TTL|_EXPIRY|_EXPIRES|_LENGTH|_HEADER|_ALGORITHM|_ALG|_TYPE)$", re.I)
+DEPLOY_FILE = re.compile(r"(^|/)(docker-)?compose[^/]*\.ya?ml$|(^|/)Dockerfile[^/]*$|(^|/)\.env(\.[^/]*)?$|(^|/)[^/]*\.env$", re.I)
+EXAMPLE_FILE = re.compile(r"\.(example|sample|template|dist|tmpl)$|(^|/)\.env\.(example|sample|template)$", re.I)
+FALLBACK_SHELL = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^}]+)\}")
+ENV_ASSIGN = re.compile(r"""^\s*(?:-\s*)?(?:ENV\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*["']?([^"'#\s][^"'#]*?)["']?\s*(?:#.*)?$""")
+FALLBACK_CODE = [
+    re.compile(r"""os\.(?:getenv|environ\.get)\(\s*["']([A-Za-z0-9_]+)["']\s*,\s*["']([^"']{6,})["']"""),
+    re.compile(r"""process\.env\.([A-Za-z0-9_]+)\s*(?:\|\||\?\?)\s*["'`]([^"'`]{6,})["'`]"""),
+    re.compile(r"""\b([a-z_]*(?:secret|password|token|api_key|private_key|signing_key)[a-z_]*)\s*:\s*str\s*=\s*["']([^"']{6,})["']""", re.I),
+]
+ROTATE = ("Secrets committed to a repository should be considered compromised: revoke/rotate them and load them from a "
+          "secret manager or CI secret store. This check is a basic safety net, not a replacement for a dedicated secret scanner.")
+
+
+def _is_default_cred(value: str) -> bool:
+    v = value.lower()
+    if v in DEFAULT_CREDENTIALS:
+        return True
+    if ":" in v:  # user:pass pairs
+        u, _, pw = v.partition(":")
+        return pw in DEFAULT_CREDENTIALS or pw == u
+    return False
+
+
+def _secret_finding(rule, label, sev, conf, path, lineno, obs, expl, title=None):
+    f = signal("secret_" + rule, title or f"{label} in {path.rsplit('/', 1)[-1]}", sev, conf, obs,
+               "Pattern-based secret detection (local only, value redacted)", expl, "Secret exposure", finding_kind="secret")
+    f["file"], f["line"] = path, lineno
+    f["evidence"][0]["file"], f["evidence"][0]["line"] = path, lineno
+    return f
+
+
 def scan_secrets(src: RepoSource) -> list[dict]:
     findings = []
     count = 0
@@ -57,7 +100,8 @@ def scan_secrets(src: RepoSource) -> list[dict]:
             continue
         if base in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock", "go.sum"):
             continue
-        if not (path.endswith(TEXT_EXT) or base.startswith(".env") or base in (".npmrc", ".pypirc", ".netrc", "Dockerfile")):
+        is_deploy = bool(DEPLOY_FILE.search(path))
+        if not (path.endswith(TEXT_EXT) or base.startswith(".env") or base in (".npmrc", ".pypirc", ".netrc") or is_deploy):
             continue
         count += 1
         if count > LIMITS.max_secret_scan_files:
@@ -65,6 +109,9 @@ def scan_secrets(src: RepoSource) -> list[dict]:
         text = src.read_text(path, 1024 * 1024)
         if not text:
             continue
+        in_tests = bool(TEST_PATH.search(path))
+        is_example_file = bool(EXAMPLE_FILE.search(path))
+        is_doc = path.lower().endswith((".md", ".rst", ".txt"))
         for lineno, line in enumerate(text.splitlines()[:50000], 1):
             if len(line) > 4000:
                 continue
@@ -72,19 +119,60 @@ def scan_secrets(src: RepoSource) -> list[dict]:
                 for m in rx.finditer(line):
                     val = m.group(1)
                     is_example = val in KNOWN_EXAMPLES or bool(PLACEHOLDERS.search(val))
-                    if rule == "generic_secret" and (is_example or _entropy(val) < 3.0):
-                        continue
-                    conf = "low" if is_example else ("high" if rule not in ("generic_secret", "jwt") else "medium")
-                    f = signal("secret_" + rule, f"{label} in {base}", "low" if is_example else sev, conf,
-                               f"{path}:{lineno} contains what looks like a {label.lower()}: {redact(val)}"
-                               + (" (matches a documented example/placeholder value)" if is_example else ""),
-                               "Pattern-based secret detection (local only, value redacted)",
-                               "Secrets committed to a repository should be considered compromised: revoke/rotate them and "
-                               "load them from a secret manager or CI secret store. This check is a basic safety net, not a "
-                               "replacement for a dedicated secret scanner.", "Secret exposure", finding_kind="secret")
-                    f["file"], f["line"] = path, lineno
-                    f["evidence"][0]["file"], f["evidence"][0]["line"] = path, lineno
-                    findings.append(f)
+                    if rule == "generic_secret":
+                        if is_example or _entropy(val) < 3.0 or val.lower() in NOT_SECRETS or re.search(r"autocomplete", line, re.I):
+                            continue
+                    note, f_sev, f_conf = "", sev, ("high" if rule not in ("generic_secret", "jwt") else "medium")
+                    if is_example:
+                        note, f_sev, f_conf = " (matches a documented example/placeholder value)", "low", "low"
+                    elif rule == "url_credentials" and (_is_default_cred(val) or LOCAL_HOSTS.search(line)):
+                        note, f_sev, f_conf = (" (well-known default/placeholder credentials for a local service; fine for "
+                                               "development, but never reuse them in production)"), "low", "low"
+                    elif in_tests:
+                        note, f_sev, f_conf = " (in test/demo code: likely a development-only credential)", "low", "low"
+                    findings.append(_secret_finding(rule, label, f_sev, f_conf, path, lineno,
+                                                    f"{path}:{lineno} contains what looks like a {label.lower()}: {redact(val)}{note}", ROTATE))
+            if is_example_file:
+                continue
+            # fallback secrets: ${NAME:-value} in deployment files; os.getenv("NAME", "value") etc. in code
+            fallbacks = [(m.group(1), m.group(2)) for m in FALLBACK_SHELL.finditer(line)] if (is_deploy or path.endswith((".sh", ".yml", ".yaml"))) else []
+            for rx in FALLBACK_CODE:
+                fallbacks += [(m.group(1), m.group(2)) for m in rx.finditer(line)]
+            for name, value in fallbacks:
+                value = value.strip()
+                if not value or not SECRET_NAME.search(name) or NOT_SECRET_NAME.search(name) or value.startswith("$"):
+                    continue
+                marked_dev = bool(re.search(r"dev[-_ ]?only|insecure|not[-_ ]for[-_ ]prod|^test|example", value, re.I)) and not is_deploy
+                if in_tests or is_doc:
+                    sev, conf = "low", "low"
+                elif marked_dev:
+                    sev, conf = "medium", "medium"
+                else:
+                    sev, conf = "high", "high"
+                findings.append(_secret_finding(
+                    "fallback_secret", "Insecure fallback secret", sev, conf, path, lineno,
+                    f"{path}:{lineno}: if {name} is not set, the application silently uses a default that is published in "
+                    f"the repository ({redact(value)})." + (" (in test/demo code)" if in_tests else "")
+                    + (" The value is marked development-only; confirm startup refuses it in production." if marked_dev else ""),
+                    "Anyone who can read the repository knows this value. If a deployment forgets to set the variable, tokens "
+                    "or data protected by it can be forged or read. Fail fast instead: in Compose use ${NAME:?must be set}; in "
+                    "code raise an error when the variable is missing, and make startup checks reject placeholder values "
+                    "such as 'change-me'.", title=f"Insecure fallback for {name}"))
+            # literal secrets in deployment configuration (compose environment, .env, Dockerfile ENV)
+            if is_deploy and not in_tests:
+                m = ENV_ASSIGN.match(line)
+                if m and SECRET_NAME.search(m.group(1)) and not NOT_SECRET_NAME.search(m.group(1)):
+                    name, value = m.group(1), m.group(2).strip()
+                    if value and not value.startswith(("$", "{")) and value.lower() not in ("true", "false", "null", "none", "''", '""'):
+                        default = _is_default_cred(value)
+                        findings.append(_secret_finding(
+                            "deploy_config_secret", "Hard-coded secret in deployment configuration",
+                            "low" if default else "medium", "medium" if default else "high", path, lineno,
+                            f"{path}:{lineno} sets {name} to a literal value ({redact(value)})"
+                            + (" - a well-known default for a local service." if default else "."),
+                            "Credentials written into Compose/.env/Dockerfile files travel with the repository and are often "
+                            "reused unchanged in shared or production environments. Reference a variable instead "
+                            "(${NAME:?must be set}) or use Docker/Kubernetes secrets.", title=f"Hard-coded {name}"))
             if len(findings) > 200:
                 return findings
     return findings

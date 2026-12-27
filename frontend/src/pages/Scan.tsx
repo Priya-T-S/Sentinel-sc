@@ -20,6 +20,7 @@ export function ScanPage() {
   const [busy, setBusy] = useState(false)
   const [ghUrl, setGhUrl] = useState('')
   const [ghRef, setGhRef] = useState('')
+  const [archiveDir, setArchiveDir] = useState(() => localStorage.getItem('sentinel.archiveDir') || '')
   const inputRef = useRef<HTMLInputElement>(null)
 
   // resume a running scan after navigation
@@ -102,15 +103,18 @@ export function ScanPage() {
             <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => {
               e.preventDefault()
               if (!ghUrl.trim()) return
-              start(() => api.post('/api/scans/github', { url: ghUrl.trim(), ref: ghRef.trim() || null, offline }))
+              localStorage.setItem('sentinel.archiveDir', archiveDir.trim())
+              start(() => api.post('/api/scans/github', { url: ghUrl.trim(), ref: ghRef.trim() || null, archive_dir: archiveDir.trim() || null, offline }))
             }}>
               <label className="grid gap-1 flex-1 min-w-[16rem]"><span className="label">Repository URL</span>
                 <input className="input" placeholder="https://github.com/owner/repo" value={ghUrl} onChange={(e) => setGhUrl(e.target.value)} aria-label="GitHub repository URL" /></label>
               <label className="grid gap-1 w-44"><span className="label">Branch / tag / commit (optional)</span>
                 <input className="input" placeholder="default branch" value={ghRef} onChange={(e) => setGhRef(e.target.value)} aria-label="Branch, tag or commit" /></label>
+              <label className="grid gap-1 basis-full"><span className="label">Temporary archive folder (optional)</span>
+                <input className="input" placeholder="C:\\SentinelTemp" value={archiveDir} onChange={(e) => setArchiveDir(e.target.value)} aria-label="Temporary archive folder" /></label>
               <button type="submit" className="btn-primary" disabled={busy || !!running || !ghUrl.trim()}><GitBranch size={15} /> Scan repository</button>
             </form>
-            <p className="text-xs text-ink-400 mt-2">Public github.com repositories only · archive limit 50 MB · GitHub allows 60 anonymous lookups per hour · not available in offline mode.</p>
+            <p className="text-xs text-ink-400 mt-2">Public github.com repositories only · the selected folder stores the archive temporarily and it is deleted after the scan · leave blank for the system temporary folder.</p>
           </Card>
 
           <Card title="Upload">

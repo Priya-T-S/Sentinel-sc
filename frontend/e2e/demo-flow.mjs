@@ -62,6 +62,29 @@ try {
   check('5. Selecting qs highlights application → express → qs paths', hotEdges >= 2, `${hotEdges} highlighted edges`)
   await shot(page, '05-attack-graph')
 
+  // Graph hover: file, location, last modification, issue name
+  const lodNode = page.locator('g[role="button"][aria-label^="lodash@4.17.15"]')
+  await lodNode.hover()
+  const tip = (await page.getByRole('tooltip').innerText()).toLowerCase()
+  check('Graph hover: file, line, last modified, publish date and issue name', tip.includes('package.json') && tip.includes('line 12')
+    && tip.includes('last modified') && tip.includes('version published') && tip.includes('ghsa-35jh-r3h4-6jhm'))
+  await shot(page, '05b-graph-hover')
+  // Graph click: exact lines below the graph
+  await lodNode.click()
+  await page.locator('#where-panel').getByText('Vulnerable call').first().waitFor({ timeout: 15000 })
+  const where = await page.locator('#where-panel').innerText()
+  check('Graph click: code panel shows the vulnerable line below the graph', where.includes('src/server.js') && where.includes('_.template(')
+    && where.includes('package.json') && where.includes('package-lock.json'))
+  await shot(page, '05c-graph-where')
+  await page.getByRole('button', { name: 'Radial' }).click()
+  await page.getByLabel('Color by').selectOption('reachability')
+  check('Graph: radial layout and colour-by modes render', await page.locator('g[role="button"]').count() > 5)
+  await page.keyboard.press('Control+k')
+  await page.getByLabel('Command palette search').fill('pyyaml')
+  await page.getByRole('option').filter({ hasText: 'Show on graph' }).first().click()
+  await page.locator('#where-panel').getByText('Vulnerable call').first().waitFor({ timeout: 15000 })
+  check('Command palette jumps to a package on the graph', (await page.locator('#where-panel').innerText()).includes('full_load'))
+
   // 6. advisory + affected range in findings
   await page.goto(`${BASE}/findings`)
   await page.getByLabel('Search findings').fill('GHSA-35jh-r3h4-6jhm')

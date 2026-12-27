@@ -1,11 +1,12 @@
-import { Download, GitCompare, GitPullRequest, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { api } from '../api'
+import { Activity, CalendarClock, ExternalLink, GitCompare, GitCommitHorizontal, GitPullRequest, Minus, Plus, RefreshCw, Trash2, Users } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { api, apiUrl, qs } from '../api'
 import { PageHeader } from '../components/Layout'
-import { Card, EmptyState, ErrorState, Loading, SeverityBadge, ago, fmtDate } from '../components/ui'
+import { Card, EmptyState, ErrorState, Loading, SeverityBadge, ago, fmtDate, safeHref } from '../components/ui'
 import { useApi } from '../hooks'
 import { useRouter } from '../router'
 import { useScan } from '../state'
+import type { GitHubHistory, ScanRow } from '../types'
 
 interface Brief { fingerprint: string; kind: string; title: string; severity: string; package: string; version: string | null; advisory: string | null; priority: number | null }
 interface Compare {
@@ -18,119 +19,72 @@ interface Compare {
 export function HistoryPage() {
   const { scans, refreshScans, setScanId, scanId } = useScan()
   const { navigate, search } = useRouter()
+  const githubScan = useMemo(() => scans.find((s) => s.source_kind === 'github')?.source_name || '', [scans])
+  const [repo, setRepo] = useState(() => search.get('repo') || githubScan)
+  const [requestedRepo, setRequestedRepo] = useState(() => search.get('repo') || githubScan)
   const [picked, setPicked] = useState<string[]>(() => [search.get('base'), search.get('head')].filter((x): x is string => !!x))
-  // scans started from the PR demo may still be running: poll until both finish
   const pending = picked.some((id) => { const s = scans.find((x) => x.id === id); return !s || s.status === 'queued' || s.status === 'running' })
-  useEffect(() => {
-    if (!pending || picked.length < 2) return
-    const t = setInterval(() => { refreshScans() }, 1000)
-    return () => clearInterval(t)
-  }, [pending, picked.length, refreshScans])
+  useEffect(() => { if (!repo && githubScan) { setRepo(githubScan); setRequestedRepo(githubScan) } }, [githubScan, repo])
+  useEffect(() => { if (!pending || picked.length < 2) return; const t = setInterval(() => { refreshScans() }, 1000); return () => clearInterval(t) }, [pending, picked.length, refreshScans])
   const [err, setErr] = useState<string | null>(null)
   const done = scans.filter((s) => s.status === 'completed')
-  // older scan = base, newer = head (both demo scans are created in order, so ties keep the given order)
-  const created = (id: string) => scans.find((s) => s.id === id)?.created_at ?? 0
+  const created = (id: string) => scans.find((x) => x.id === id)?.created_at ?? 0
   const [base, head] = picked.length === 2 ? [...picked].sort((a, b) => created(a) - created(b)) : [null, null]
   const ready = !pending && base && head
   const cmp = useApi<Compare>(ready ? `/api/compare/${base}/${head}` : null)
   const rv = useApi<Review>(ready ? `/api/compare/${base}/${head}/review` : null)
+  const activity = useApi<GitHubHistory>(requestedRepo ? `/api/github/history${qs({ repository: requestedRepo })}` : null)
   const toggle = (id: string) => setPicked((p) => p.includes(id) ? p.filter((x) => x !== id) : [...p.slice(-1), id])
+  const loadRepo = (e: React.FormEvent) => { e.preventDefault(); const value = repo.trim(); if (!value) return; setErr(null); setRequestedRepo(value); navigate(`/history?repo=${encodeURIComponent(value)}`) }
   const del = async (id: string) => {
     if (!window.confirm('Delete this scan and its stored results?')) return
     try { await api.del(`/api/scans/${id}`); setPicked((p) => p.filter((x) => x !== id)); if (id === scanId) setScanId(null); await refreshScans() }
     catch (e) { setErr((e as Error).message) }
   }
   return (
-    <div className="fade-in">
-      <PageHeader title="History & risk regression" subtitle="Select two completed scans to see newly introduced, removed and changed findings and dependency versions." />
-      {err && <div className="mb-3"><ErrorState message={err} /></div>}
-      <Card pad={false} className="mb-4">
+    <div className="fade-in space-y-5">
+      <PageHeader title="History & repository activity" subtitle="Trace repository changes back to the people, commits, and merges that created them." />
+      <Card title={<span className="flex items-center gap-2"><Activity size={15} /> GitHub activity</span>} subtitle="Public repositories only. Recent items are loaded through GitHub's anonymous API.">
+        <form onSubmit={loadRepo} className="flex flex-col sm:flex-row gap-2">
+          <input className="input flex-1" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/owner/repository" aria-label="GitHub repository" />
+          <button className="btn-primary" type="submit" disabled={!repo.trim() || activity.loading}><RefreshCw size={15} /> {activity.loading ? 'Loading…' : 'Load activity'}</button>
+        </form>
+        {!requestedRepo && <p className="text-xs text-ink-500 mt-2">Run a GitHub scan first and its repository will be suggested here.</p>}
+        {activity.error && <div className="mt-4"><ErrorState message={activity.error} onRetry={activity.reload} /></div>}
+        {activity.loading && <Loading label="Fetching repository activity" />}
+        {activity.data && <GitHubActivity data={activity.data} />}
+      </Card>
+
+      <Card title="Scan history" subtitle="Select two completed scans to see newly introduced, removed and changed findings and dependency versions." pad={false}>
+        {err && <div className="p-4 pb-0"><ErrorState message={err} /></div>}
         {!scans.length ? <EmptyState title="No scans yet" body="Scans you run appear here. Retention is configurable in Settings." /> : (
-          <div className="overflow-x-auto"><table className="w-full text-sm">
-            <thead className="border-b border-ink-700"><tr>
-              <th className="table-head px-4 py-2.5 w-10"><span className="sr-only">Compare</span></th><th className="table-head px-3">Source</th><th className="table-head px-3">When</th><th className="table-head px-3">Status</th>
-              <th className="table-head px-3 text-right">Packages</th><th className="table-head px-3 text-right">Vulns (C/H/M/L)</th><th className="table-head px-3 text-right">Signals</th><th className="table-head px-3">Gate</th><th className="table-head px-3" />
-            </tr></thead>
-            <tbody>{scans.map((s) => (
-              <tr key={s.id} className={`border-b border-ink-800 ${s.id === scanId ? 'bg-accent/5' : ''}`}>
-                <td className="px-4 py-2"><input type="checkbox" className="accent-sky-400" disabled={s.status !== 'completed'} checked={picked.includes(s.id)} onChange={() => toggle(s.id)} aria-label={`Select scan ${s.id} for comparison`} /></td>
-                <td className="px-3"><button className="link text-left" disabled={s.status !== 'completed'} onClick={() => { setScanId(s.id); navigate('/') }}>{s.source_name}</button>
-                  <div className="text-[11px] text-ink-500 mono">{s.id}{s.is_demo ? ' · demo' : ''}{s.summary?.offline ? ' · offline' : ''}</div></td>
-                <td className="px-3 text-xs text-ink-300" title={fmtDate(s.created_at)}>{ago(s.created_at)}</td>
-                <td className="px-3"><span className={`chip ${s.status === 'completed' ? (s.summary?.status === 'complete' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn') : s.status === 'failed' ? 'bg-bad/10 text-bad' : 'bg-ink-700 text-ink-300'}`}>{s.status === 'completed' ? s.summary?.status : s.status}</span>
-                  {s.error && <div className="text-[11px] text-bad max-w-[16rem] truncate" title={s.error}>{s.error}</div>}</td>
-                <td className="px-3 text-right tabular-nums">{s.summary?.packages ?? '—'}</td>
-                <td className="px-3 text-right tabular-nums">{s.summary ? `${s.summary.vulnerabilities} (${s.summary.severity.critical}/${s.summary.severity.high}/${s.summary.severity.medium}/${s.summary.severity.low})` : '—'}</td>
-                <td className="px-3 text-right tabular-nums">{s.summary?.suspicious_signals ?? '—'}</td>
-                <td className="px-3"><span className={`chip uppercase ${s.summary?.policy === 'fail' ? 'bg-bad/10 text-bad' : s.summary?.policy === 'warn' ? 'bg-warn/10 text-warn' : s.summary?.policy === 'pass' ? 'bg-ok/10 text-ok' : 'bg-ink-700 text-ink-400'}`}>{s.summary?.policy ?? '—'}</span></td>
-                <td className="px-3 text-right"><button className="p-1.5 rounded hover:bg-ink-750 text-ink-400 hover:text-bad" onClick={() => del(s.id)} aria-label={`Delete scan ${s.id}`}><Trash2 size={14} /></button></td>
-              </tr>))}</tbody>
-          </table></div>
+          <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="border-b border-ink-700"><tr>
+            <th className="table-head px-4 py-2.5 w-10"><span className="sr-only">Compare</span></th><th className="table-head px-3">Source</th><th className="table-head px-3">When</th><th className="table-head px-3">Status</th><th className="table-head px-3 text-right">Packages</th><th className="table-head px-3 text-right">Vulns (C/H/M/L)</th><th className="table-head px-3 text-right">Signals</th><th className="table-head px-3">Gate</th><th className="table-head px-3" />
+          </tr></thead><tbody>{scans.map((s) => <ScanRowView key={s.id} s={s} scanId={scanId} picked={picked} toggle={toggle} setScanId={setScanId} navigate={navigate} del={del} />)}</tbody></table></div>
         )}
       </Card>
 
-      {picked.length < 2 ? (
-        <div className="card"><EmptyState icon={<GitCompare size={22} />} title="Compare two scans" body={done.length < 2 ? 'Run at least two scans (e.g. before and after applying a fix).' : 'Tick two scans above.'} /></div>
-      ) : pending ? <Loading label="Waiting for both scans to finish" /> : cmp.loading ? <Loading label="Comparing" /> : cmp.error ? <ErrorState message={cmp.error} /> : cmp.data && (
-        <div className="grid lg:grid-cols-2 gap-4 fade-in">
-          {rv.data && <ReviewCard rv={rv.data} base={base!} head={head!} />}
-          <Card title={`Newly introduced (${cmp.data.new_findings.length})`} subtitle={`in ${cmp.data.head.id} vs ${cmp.data.base.id}`}><BriefList items={cmp.data.new_findings} tone="bad" /></Card>
-          <Card title={`Resolved / removed (${cmp.data.removed_findings.length})`}><BriefList items={cmp.data.removed_findings} tone="ok" /></Card>
-          <Card title={`Changed findings (${cmp.data.changed_findings.length})`} subtitle="Version, severity, priority or evidence changed">
-            <ul className="space-y-1.5 text-sm max-h-80 overflow-y-auto scrollbar-thin">{cmp.data.changed_findings.map((c) => (
-              <li key={c.fingerprint}><span className="text-ink-100">{c.title}</span> <span className="text-xs text-ink-400">{Object.entries(c.changes).map(([k, [a, b]]) => k === 'evidence' ? 'evidence changed' : `${k}: ${a} → ${b}`).join('; ')}</span></li>))}
-              {!cmp.data.changed_findings.length && <li className="text-ink-400">None</li>}</ul>
-          </Card>
-          <Card title="Dependency changes">
-            <div className="text-xs space-y-2 max-h-80 overflow-y-auto scrollbar-thin">
-              {cmp.data.packages_changed.map((p) => <div key={p.ecosystem + p.name} className="mono"><span className="text-ink-100">{p.name}</span> <span className="text-ink-400">{p.from} → </span><span className="text-accent">{p.to}</span></div>)}
-              {cmp.data.packages_added.map((p) => <div key={'a' + p.name} className="mono text-warn">+ {p.name}@{p.version} <span className="text-ink-500">(new dependency)</span></div>)}
-              {cmp.data.packages_removed.map((p) => <div key={'r' + p.name} className="mono text-ink-400">− {p.name}@{p.version}</div>)}
-              {!cmp.data.packages_changed.length && !cmp.data.packages_added.length && !cmp.data.packages_removed.length && <div className="text-ink-400">No dependency changes.</div>}
-            </div>
-          </Card>
-        </div>
-      )}
+      {picked.length < 2 ? <div className="card"><EmptyState icon={<GitCompare size={22} />} title="Compare two scans" body={done.length < 2 ? 'Run at least two scans (e.g. before and after applying a fix).' : 'Tick two scans above.'} /></div>
+        : pending ? <Loading label="Waiting for both scans to finish" /> : cmp.loading ? <Loading label="Comparing" /> : cmp.error ? <ErrorState message={cmp.error} /> : cmp.data && <div className="grid lg:grid-cols-2 gap-4 fade-in">
+          {rv.data && <ReviewCard rv={rv.data} base={base!} head={head!} />}<Card title={`Newly introduced (${cmp.data.new_findings.length})`} subtitle={`in ${cmp.data.head.id} vs ${cmp.data.base.id}`}><BriefList items={cmp.data.new_findings} tone="bad" /></Card><Card title={`Resolved / removed (${cmp.data.removed_findings.length})`}><BriefList items={cmp.data.removed_findings} tone="ok" /></Card><Card title={`Changed findings (${cmp.data.changed_findings.length})`} subtitle="Version, severity, priority or evidence changed"><ul className="space-y-1.5 text-sm max-h-80 overflow-y-auto scrollbar-thin">{cmp.data.changed_findings.map((c) => <li key={c.fingerprint}><span className="text-ink-100">{c.title}</span> <span className="text-xs text-ink-400">{Object.entries(c.changes).map(([k, [a, b]]) => k === 'evidence' ? 'evidence changed' : `${k}: ${a} → ${b}`).join('; ')}</span></li>)}{!cmp.data.changed_findings.length && <li className="text-ink-400">None</li>}</ul></Card><Card title="Dependency changes"><div className="text-xs space-y-2 max-h-80 overflow-y-auto scrollbar-thin">{cmp.data.packages_changed.map((p) => <div key={p.ecosystem + p.name} className="mono"><span className="text-ink-100">{p.name}</span> <span className="text-ink-400">{p.from} → </span><span className="text-accent">{p.to}</span></div>)}{cmp.data.packages_added.map((p) => <div key={'a' + p.name} className="mono text-warn">+ {p.name}@{p.version} <span className="text-ink-500">(new dependency)</span></div>)}{cmp.data.packages_removed.map((p) => <div key={'r' + p.name} className="mono text-ink-400">− {p.name}@{p.version}</div>)}{!cmp.data.packages_changed.length && !cmp.data.packages_added.length && !cmp.data.packages_removed.length && <div className="text-ink-400">No dependency changes.</div>}</div></Card>
+        </div>}
     </div>
   )
 }
 
-function BriefList({ items, tone }: { items: Brief[]; tone: 'ok' | 'bad' }) {
-  if (!items.length) return <p className="text-sm text-ink-400">None.</p>
-  return (
-    <ul className="space-y-1.5 max-h-80 overflow-y-auto scrollbar-thin">{items.map((b) => (
-      <li key={b.fingerprint} className="flex items-center gap-2 text-sm"><SeverityBadge s={b.severity} />
-        <span className={`flex-1 truncate ${tone === 'ok' ? 'text-ink-300' : 'text-ink-100'}`}>{b.title}</span>
-        <span className="mono text-[11px] text-ink-400">{b.package}{b.version ? `@${b.version}` : ''}</span></li>))}</ul>
-  )
+function ScanRowView({ s, scanId, picked, toggle, setScanId, navigate, del }: { s: ScanRow; scanId: string | null; picked: string[]; toggle: (id: string) => void; setScanId: (id: string | null) => void; navigate: (to: string) => void; del: (id: string) => void }) {
+  return <tr className={`border-b border-ink-800 ${s.id === scanId ? 'bg-accent/5' : ''}`}><td className="px-4 py-2"><input type="checkbox" className="accent-sky-400" disabled={s.status !== 'completed'} checked={picked.includes(s.id)} onChange={() => toggle(s.id)} aria-label={`Select scan ${s.id} for comparison`} /></td><td className="px-3"><button className="link text-left" disabled={s.status !== 'completed'} onClick={() => { setScanId(s.id); navigate('/') }}>{s.source_name}</button><div className="text-[11px] text-ink-500 mono">{s.id}{s.is_demo ? ' · demo' : ''}{s.summary?.offline ? ' · offline' : ''}</div></td><td className="px-3 text-xs text-ink-300" title={fmtDate(s.created_at)}>{ago(s.created_at)}</td><td className="px-3"><span className={`chip ${s.status === 'completed' ? (s.summary?.status === 'complete' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn') : s.status === 'failed' ? 'bg-bad/10 text-bad' : 'bg-ink-700 text-ink-300'}`}>{s.status === 'completed' ? s.summary?.status : s.status}</span>{s.error && <div className="text-[11px] text-bad max-w-[16rem] truncate" title={s.error}>{s.error}</div>}</td><td className="px-3 text-right tabular-nums">{s.summary?.packages ?? '—'}</td><td className="px-3 text-right tabular-nums">{s.summary ? `${s.summary.vulnerabilities} (${s.summary.severity.critical}/${s.summary.severity.high}/${s.summary.severity.medium}/${s.summary.severity.low})` : '—'}</td><td className="px-3 text-right tabular-nums">{s.summary?.suspicious_signals ?? '—'}</td><td className="px-3"><span className={`chip uppercase ${s.summary?.policy === 'fail' ? 'bg-bad/10 text-bad' : s.summary?.policy === 'warn' ? 'bg-warn/10 text-warn' : s.summary?.policy === 'pass' ? 'bg-ok/10 text-ok' : 'bg-ink-700 text-ink-400'}`}>{s.summary?.policy ?? '—'}</span></td><td className="px-3 text-right"><button className="p-1.5 rounded hover:bg-ink-750 text-ink-400 hover:text-bad" onClick={() => del(s.id)} aria-label={`Delete scan ${s.id}`}><Trash2 size={14} /></button></td></tr>
 }
 
-interface Review {
-  summary: { added: number; removed: number; changed: number; downgrades: number; new_vulnerabilities: number; new_signals: number; resolved: number; attention: number }
-  gate: { verdict: 'pass' | 'warn' | 'fail'; violations: { rule: string; message: string; package?: string }[] }
-  attention: { type: string; package: string | null; version: string | null; detail: string }[]
+function GitHubActivity({ data }: { data: GitHubHistory }) {
+  const repo = data.repository
+  return <div className="mt-5 space-y-4"><div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3"><div><div className="flex items-center gap-2"><h2 className="text-lg font-semibold text-ink-100">{repo.full_name}</h2><span className="chip bg-ok/10 text-ok">public</span></div><p className="text-sm text-ink-400 mt-1 max-w-2xl">{repo.description || 'No repository description.'}</p><div className="flex flex-wrap gap-3 mt-2 text-xs text-ink-400"><span>default: <b className="text-ink-200">{repo.default_branch || 'unknown'}</b></span><span>{repo.stars.toLocaleString()} stars</span><span>{repo.forks.toLocaleString()} forks</span><span>updated {ago(repo.updated_at)}</span><a className="link inline-flex items-center gap-1" href={safeHref(repo.html_url)} target="_blank" rel="noreferrer">Open on GitHub <ExternalLink size={12} /></a></div></div><div className="grid grid-cols-3 gap-2 min-w-[18rem]"><MiniStat icon={<GitCommitHorizontal size={14} />} label="Commits" value={data.summary.commits_loaded} /><MiniStat icon={<Users size={14} />} label="Contributors" value={data.summary.contributors_loaded} /><MiniStat icon={<GitPullRequest size={14} />} label="PRs loaded" value={data.summary.pull_requests_loaded} hint={`${data.summary.merged_pull_requests} merged`} /></div></div><p className="text-[11px] text-ink-500">{data.summary.activity_window}. GitHub does not expose a total PR count in this bounded view; the number above is the exact set returned for this activity window.</p><div className="grid xl:grid-cols-[0.8fr_1.2fr] gap-4"><ContributorTable data={data} /><PullTable data={data} /></div><CommitTimeline data={data} /></div>
 }
-
-function ReviewCard({ rv, base, head }: { rv: Review; base: string; head: string }) {
-  const s = rv.summary
-  const tone = rv.gate.verdict === 'fail' ? 'text-bad' : rv.gate.verdict === 'warn' ? 'text-warn' : 'text-ok'
-  return (
-    <Card className="lg:col-span-2" title={<span className="flex items-center gap-2"><GitPullRequest size={15} /> Pull-request style review (older scan = base, newer = head)</span>}
-      subtitle="Gates only on risk the newer version introduces — the same check the CI workflow posts as a PR comment."
-      actions={<a className="btn-ghost" href={`/api/compare/${base}/${head}/review?format=markdown`}><Download size={15} /> PR comment (.md)</a>}>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <span className={`text-2xl font-semibold uppercase ${tone}`}>{rv.gate.verdict}</span>
-        <span className="text-sm text-ink-300">{s.added} added · {s.changed} changed ({s.downgrades} downgrade{s.downgrades === 1 ? '' : 's'}) · {s.removed} removed</span>
-        <span className="text-sm text-ink-300">{s.new_vulnerabilities} new vulnerabilities · {s.new_signals} new signals · {s.resolved} resolved</span>
-      </div>
-      {rv.attention.length > 0 && (
-        <ul className="mt-3 space-y-1 text-sm">
-          {rv.attention.map((a, i) => (
-            <li key={i} className="text-warn"><span className="chip bg-warn/10 text-warn mr-2">{a.type.replace(/_/g, ' ')}</span>
-              {a.package && <span className="mono text-ink-100">{a.package}{a.version ? `@${a.version}` : ''} </span>}<span className="text-ink-300">{a.detail}</span></li>
-          ))}
-        </ul>
-      )}
-    </Card>
-  )
-}
+function MiniStat({ icon, label, value, hint }: { icon: React.ReactNode; label: string; value: number; hint?: string }) { return <div className="rounded-lg border border-ink-700 bg-ink-900/70 px-3 py-2"><div className="flex items-center gap-1.5 text-xs text-ink-400">{icon}{label}</div><div className="text-xl font-semibold text-ink-100 tabular-nums">{value}</div>{hint && <div className="text-[11px] text-ok">{hint}</div>}</div> }
+function Actor({ actor }: { actor: { login: string; name: string } | null | undefined }) { return <span className="text-ink-200">{actor?.name || actor?.login || 'unknown'}</span> }
+function ContributorTable({ data }: { data: GitHubHistory }) { return <Card title={<span className="flex items-center gap-2"><Users size={15} /> Contributors</span>} subtitle="Ranked by GitHub contribution count"><div className="space-y-2 max-h-80 overflow-y-auto scrollbar-thin">{data.contributors.map((c) => <div key={c.login} className="flex items-center gap-3"><div className="h-7 w-7 rounded-full bg-accent/15 text-accent flex items-center justify-center text-xs font-semibold">{(c.name || c.login).slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><a className="link text-sm truncate block" href={safeHref(c.html_url)} target="_blank" rel="noreferrer">{c.name}</a><div className="text-[11px] text-ink-500 mono">@{c.login}</div></div><span className="text-sm tabular-nums text-ink-200">{c.contributions.toLocaleString()}</span></div>)}{!data.contributors.length && <div className="text-sm text-ink-400">No contributors returned.</div>}</div></Card> }
+function PullTable({ data }: { data: GitHubHistory }) { return <Card title={<span className="flex items-center gap-2"><GitPullRequest size={15} /> Pull requests & merges</span>} subtitle="Recently updated closed PRs; merged-by is the account that completed the merge."><div className="overflow-x-auto max-h-80 scrollbar-thin"><table className="w-full text-sm"><thead><tr><th className="table-head py-1.5">PR</th><th className="table-head py-1.5">Author</th><th className="table-head py-1.5">Merged by</th><th className="table-head py-1.5">When</th></tr></thead><tbody>{data.pull_requests.map((p) => <tr key={p.number} className="border-t border-ink-800"><td className="py-2 pr-3"><a className="link" href={safeHref(p.html_url)} target="_blank" rel="noreferrer">#{p.number} {p.title}</a><div className="text-[11px] text-ink-500">{p.additions} additions · {p.deletions} deletions · {p.changed_files} files</div></td><td className="py-2 pr-3 whitespace-nowrap"><Actor actor={p.author} /></td><td className="py-2 pr-3 whitespace-nowrap">{p.merged_at ? <Actor actor={p.merged_by} /> : <span className="text-ink-500">Not merged</span>}</td><td className="py-2 text-xs text-ink-400 whitespace-nowrap">{p.merged_at ? fmtDate(p.merged_at) : fmtDate(p.updated_at)}</td></tr>)}</tbody></table>{!data.pull_requests.length && <div className="text-sm text-ink-400 py-4">No recently updated closed pull requests returned.</div>}</div></Card> }
+function CommitTimeline({ data }: { data: GitHubHistory }) { return <Card title={<span className="flex items-center gap-2"><GitCommitHorizontal size={15} /> Commit timeline</span>} subtitle="Committer time, author, message, and the files/lines changed in each recent commit."><div className="space-y-3">{data.commits.map((c) => <div key={c.sha} className="relative pl-6 border-l border-ink-700"><span className="absolute -left-[5px] top-1.5 h-2 w-2 rounded-full bg-accent" /><div className="flex flex-col md:flex-row md:items-start gap-2 md:gap-4"><div className="md:w-40 shrink-0 text-xs text-ink-400"><div className="flex items-center gap-1"><CalendarClock size={12} />{fmtDate(c.committed_at)}</div><a className="link mono text-[11px]" href={safeHref(c.html_url)} target="_blank" rel="noreferrer">{c.short_sha}</a></div><div className="min-w-0 flex-1"><div className="text-sm text-ink-100">{c.message || 'No commit message'}</div><div className="text-xs text-ink-400 mt-1">by <Actor actor={c.author} />{c.committer?.login && c.committer.login !== c.author?.login ? <> · committed by <Actor actor={c.committer} /></> : null}</div></div><div className="flex items-center gap-2 text-[11px] mono whitespace-nowrap"><span className="text-ok inline-flex items-center gap-0.5"><Plus size={11} />{c.additions}</span><span className="text-bad inline-flex items-center gap-0.5"><Minus size={11} />{c.deletions}</span><span className="text-ink-400">{c.files_changed} files</span></div></div></div>)}{!data.commits.length && <div className="text-sm text-ink-400">No commits returned.</div>}</div></Card> }
+function BriefList({ items, tone }: { items: Brief[]; tone: 'ok' | 'bad' }) { if (!items.length) return <p className="text-sm text-ink-400">None.</p>; return <ul className="space-y-1.5 max-h-80 overflow-y-auto scrollbar-thin">{items.map((b) => <li key={b.fingerprint} className="flex items-center gap-2 text-sm"><SeverityBadge s={b.severity} /><span className={`flex-1 truncate ${tone === 'ok' ? 'text-ink-300' : 'text-ink-100'}`}>{b.title}</span><span className="mono text-[11px] text-ink-400">{b.package}{b.version ? `@${b.version}` : ''}</span></li>)}</ul> }
+interface Review { summary: { added: number; removed: number; changed: number; downgrades: number; new_vulnerabilities: number; new_signals: number; resolved: number; attention: number }; gate: { verdict: 'pass' | 'warn' | 'fail'; violations: { rule: string; message: string; package?: string }[] }; attention: { type: string; package: string | null; version: string | null; detail: string }[] }
+  function ReviewCard({ rv, base, head }: { rv: Review; base: string; head: string }) { const s = rv.summary; const tone = rv.gate.verdict === 'fail' ? 'text-bad' : rv.gate.verdict === 'warn' ? 'text-warn' : 'text-ok'; return <Card className="lg:col-span-2" title={<span className="flex items-center gap-2"><GitPullRequest size={15} /> Pull-request style review (older scan = base, newer = head)</span>} subtitle="Gates only on risk the newer version introduces — the same check the CI workflow posts as a PR comment." actions={<a className="btn-ghost" href={apiUrl(`/api/compare/${base}/${head}/review?format=markdown`)}>Download PR comment</a>}><div className="flex flex-wrap items-center gap-x-6 gap-y-2"><span className={`text-2xl font-semibold uppercase ${tone}`}>{rv.gate.verdict}</span><span className="text-sm text-ink-300">{s.added} added · {s.changed} changed ({s.downgrades} downgrade{s.downgrades === 1 ? '' : 's'}) · {s.removed} removed</span><span className="text-sm text-ink-300">{s.new_vulnerabilities} new vulnerabilities · {s.new_signals} new signals · {s.resolved} resolved</span></div>{rv.attention.length > 0 && <ul className="mt-3 space-y-1 text-sm">{rv.attention.map((a, i) => <li key={i} className="text-warn"><span className="chip bg-warn/10 text-warn mr-2">{a.type.replace(/_/g, ' ')}</span>{a.package && <span className="mono text-ink-100">{a.package}{a.version ? `@${a.version}` : ''} </span>}<span className="text-ink-300">{a.detail}</span></li>)}</ul>}</Card> }

@@ -153,6 +153,17 @@ attested repo vs registry "repository" field  ──► verified | repo_mismatch
 The trust root is refreshed via TUF when online and falls back to the root bundled with sigstore-python
 (also used offline). `invalid` creates a high-severity integrity finding that fails the default gate.
 
+## Source locations (graph hover / click)
+
+`sentinel/locations.py` records, for every package, where it lives: `declared` (manifest line), `locked` (lockfile
+entry), `import` (application import lines), `call` (lines calling an advisory-named symbol) and `signal` (risky lines
+inside package source). Each location has the file, line, the file's last-modified time when the input records it
+(directory scans: filesystem mtime; ZIP / GitHub archives: the entry timestamp, which for GitHub is the commit time)
+and a 7-line excerpt. Each manifest/lockfile is indexed once (name -> line), so cost is linear in file size.
+Excerpts pass the secret redactor and are kept only for packages with findings or direct dependencies. The graph
+endpoint adds the hover fields (`file`, `line`, `location_kind`, `modified`, `published`, `top_issue`, `reach`,
+`provenance`, `has_call_site`, `install_script`) to each node.
+
 ## Intelligence provenance
 `IntelContext.lookup` returns `(value, origin, fetched_at)`: `live`, `cache` (fresh), `stale` (TTL expired, used
 because the live call failed), `fixture` (versioned snapshot; offline or fallback), or `unavailable`. Per-provider
@@ -163,7 +174,8 @@ fails the policy gate.
 Only package identifiers, CVE IDs and public repository paths leave the machine (plus, when you choose to
 scan a GitHub URL, the owner/repo/ref you typed is sent to GitHub to download it). Source, file contents, secrets,
 environment variables, local paths and repository names never do. Uploads live in memory for the scan only; results
-are stored in local SQLite with configurable retention (default 30 days) and can be purged from the UI.
+are stored in local SQLite with configurable retention (default 30 days) and can be purged from the UI. Results include
+short, secret-redacted code excerpts around the relevant lines (see Source locations).
 
 ## Limits and scalability
 - ≤2 concurrent scans, ≤6 queued, duplicates de-duplicated while running, 10-minute timeout.

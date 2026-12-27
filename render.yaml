@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: sentinel-api
+    runtime: python
+    plan: 0.5c-512mb
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn sentinel.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    numInstances: 1
+    disk:
+      name: sentinel-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12"
+      - key: SENTINEL_ENABLE_DEMO
+        value: "false"
+      - key: SENTINEL_HOSTED
+        value: "true"
+      - key: SENTINEL_DATA_DIR
+        value: /var/data
+      - key: SENTINEL_ALLOWED_ORIGINS
+        sync: false
+      - key: SENTINEL_ALLOWED_HOSTS
+        sync: false

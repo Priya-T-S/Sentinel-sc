@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Download, FileDown, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api, qs } from '../api'
+import { api, apiUrl, qs } from '../api'
 import { FindingDetail } from '../components/FindingDetail'
 import { PageHeader } from '../components/Layout'
 import { useScanGuard } from '../components/NoScan'
@@ -85,8 +85,8 @@ export function FindingsPage() {
       <PageHeader title="Findings explorer" subtitle="Verified advisory matches and heuristic signals, each with evidence, paths, reachability and a score explanation."
         actions={<>
           <button className="btn-ghost" onClick={exportCsv} disabled={exporting}><FileDown size={15} /> {exporting ? 'Exporting…' : 'CSV (filtered)'}</button>
-          <a className="btn-ghost" href={`/api/scans/${scanId}/export/json`}><Download size={15} /> JSON</a>
-          <a className="btn-ghost" href={`/api/scans/${scanId}/export/cyclonedx`}><Download size={15} /> SBOM + VEX</a>
+          <a className="btn-ghost" href={apiUrl(`/api/scans/${scanId}/export/json`)}><Download size={15} /> JSON</a>
+          <a className="btn-ghost" href={apiUrl(`/api/scans/${scanId}/export/cyclonedx`)}><Download size={15} /> SBOM + VEX</a>
         </>} />
       <div className="card px-4 py-3 mb-3 flex flex-wrap items-end gap-3 text-sm">
         <label className="grid gap-1 flex-1 min-w-[14rem]"><span className="label">Search</span>
