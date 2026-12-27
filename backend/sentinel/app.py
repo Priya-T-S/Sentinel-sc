@@ -29,6 +29,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from . import __version__, db, engine, policy, report, sbom, scoring
 from . import review as review_mod
+from .chatbot import router as chatbot_router
 from .config import ALLOWED_ORIGINS, DEMO_APP_DIR, DEMO_ENABLED, DEMO_DIR, FIXTURE_DIR, FRONTEND_DIST, HOSTED, LIMITS
 from .intel import load_fixture
 from .agents import AGENTS
@@ -76,6 +77,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="SENTINEL-SC", version=__version__, docs_url="/api/docs", redoc_url=None,
               openapi_url="/api/openapi.json", lifespan=lifespan)
+app.include_router(chatbot_router)
 
 app.add_middleware(
     CORSMiddleware,

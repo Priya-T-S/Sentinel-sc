@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { CommandPalette } from './components/CommandPalette'
+import { ChatPage } from './pages/Chat'
 import { Layout } from './components/Layout'
 import { DocsPage } from './pages/Docs'
 import { AgentsPage } from './pages/Agents'
@@ -31,6 +32,7 @@ function Routes() {
   else if (path.startsWith('/agents')) page = <AgentsPage />
   else if (path.startsWith('/history')) page = <HistoryPage />
   else if (path.startsWith('/settings')) page = <SettingsPage />
+  else if (path.startsWith('/chat')) page = <ChatPage />
   else page = <EmptyState title="Page not found" action={<Link className="btn-primary" to="/">Go to overview</Link>} />
   return <><Layout>{page}</Layout><CommandPalette /></>
 }
