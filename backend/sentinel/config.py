@@ -7,7 +7,8 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = BACKEND_DIR.parent
-_default_data_dir = Path("/tmp/sentinel") if os.environ.get("VERCEL") else BACKEND_DIR / "data"
+_serverless = bool(os.environ.get("VERCEL")) or str(BACKEND_DIR).startswith("/var/task")
+_default_data_dir = Path("/tmp/sentinel") if _serverless else BACKEND_DIR / "data"
 DATA_DIR = Path(os.environ.get("SENTINEL_DATA_DIR", _default_data_dir))
 DEMO_DIR = PROJECT_DIR / "demo"
 DEMO_APP_DIR = DEMO_DIR / "demo-app"
