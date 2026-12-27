@@ -42,6 +42,16 @@ from .reposource import DirSource, SingleFileSource, UnsafeInputError, ZipSource
 log = logging.getLogger("sentinel.api")
 
 ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("SENTINEL_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver").split(",")}
+VERCEL_HOSTS = {
+    h.strip().lower()
+    for h in (
+        os.environ.get("VERCEL_URL", ""),
+        os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", ""),
+        os.environ.get("SENTINEL_ALLOWED_HOSTS", ""),
+    )
+    if h.strip()
+}
+ALLOW_VERCEL_HOSTS = bool(os.environ.get("VERCEL")) and "SENTINEL_ALLOWED_HOSTS" not in os.environ
 MANIFEST_NAMES = {"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
                   "Pipfile.lock", "pyproject.toml", "go.mod", "Cargo.lock", "Cargo.toml", "pom.xml", "gradle.lockfile",
                   "packages.lock.json", "build.gradle", "build.gradle.kts"}
@@ -105,7 +115,9 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' 
 async def security_middleware(request: Request, call_next):
     host = (request.headers.get("host") or "").lower()
     hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-    if hostname not in ALLOWED_HOSTS:
+    if hostname not in ALLOWED_HOSTS and hostname not in VERCEL_HOSTS and not (
+        ALLOW_VERCEL_HOSTS and (hostname.endswith(".vercel.app") or hostname == "vercel.app")
+    ):
         db.log_event("host_rejected", "request with non-allow-listed Host header")
         return JSONResponse({"error": "Host not allowed"}, status_code=421)
     path = request.url.path
