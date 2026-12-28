@@ -64,6 +64,7 @@ PROVIDER_HOSTS = {
     # GitHub repository import (public repos only): metadata/commit lookup + archive download
     "github_api": "api.github.com",
     "github_archive": "codeload.github.com",
+    "github_objects": "objects.githubusercontent.com",
 }
 ALLOWED_HOSTS = frozenset(PROVIDER_HOSTS.values())
 

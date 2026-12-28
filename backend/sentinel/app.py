@@ -33,7 +33,8 @@ from .chatbot import router as chatbot_router
 from .config import ALLOWED_ORIGINS, DEMO_APP_DIR, DEMO_ENABLED, DEMO_DIR, FIXTURE_DIR, FRONTEND_DIST, HOSTED, LIMITS
 from .intel import load_fixture
 from .agents import AGENTS
-from .github import GitHubImportError, fetch_repository, parse_github_url
+from .github import GitHubAuthRequired, GitHubImportError, check_repository_access, fetch_repository, parse_github_url
+from .chatbot import GITHUB_TOKEN_COOKIE
 from .github_history import fetch_history
 from .jobs import JobManager, QueueFull
 from .models import SEVERITY_ORDER
@@ -275,8 +276,8 @@ class GitHubScan(BaseModel):
 
 
 @app.post("/api/scans/github")
-def create_github_scan(body: GitHubScan):
-    """Scan a PUBLIC GitHub repository by URL. The archive of an exact commit is downloaded with the hardened client."""
+def create_github_scan(body: GitHubScan, request: Request):
+    """Scan a public or authenticated private GitHub repository by URL."""
     try:
         ref = parse_github_url(body.url)
         if body.ref:
@@ -287,6 +288,13 @@ def create_github_scan(body: GitHubScan):
     if body.offline or db.get_settings().get("offline_mode"):
         raise HTTPException(409, "Offline mode is on: scanning a GitHub URL needs network access. Turn offline mode off, "
                                  "or download the repository ZIP and upload it.")
+    token = request.cookies.get(GITHUB_TOKEN_COOKIE)
+    try:
+        check_repository_access(ref, token)
+    except GitHubAuthRequired as exc:
+        raise HTTPException(401, str(exc))
+    except GitHubImportError as exc:
+        raise HTTPException(404, str(exc))
 
     archive_dir = None
     if body.archive_dir and body.archive_dir.strip():
@@ -298,7 +306,7 @@ def create_github_scan(body: GitHubScan):
         archive_dir = candidate
 
     def make(progress=None):
-        src, _meta = fetch_repository(ref, progress, archive_dir=archive_dir)
+        src, _meta = fetch_repository(ref, progress, archive_dir=archive_dir, token=token)
         return src
     try:
         scan_id, dedup = jobs.submit(make, source_name=f"github.com/{ref.slug}" + (f"@{ref.ref}" if ref.ref else ""),

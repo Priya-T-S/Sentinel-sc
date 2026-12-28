@@ -1,6 +1,6 @@
 import { CheckCircle2, CircleDashed, FileArchive, GitBranch, GitPullRequest, Loader2, Play, Square, UploadCloud, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { PageHeader } from '../components/Layout'
 import { Callout, Card, ErrorState, fmtDate } from '../components/ui'
 import { useRouter } from '../router'
@@ -18,8 +18,15 @@ export function ScanPage() {
   const [offline, setOffline] = useState(false)
   const [drag, setDrag] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [ghUrl, setGhUrl] = useState('')
-  const [ghRef, setGhRef] = useState('')
+  const pendingGithub = (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('sentinel.pendingGithub') || 'null') as { url?: string; ref?: string } | null
+    } catch {
+      return null
+    }
+  })()
+  const [ghUrl, setGhUrl] = useState(pendingGithub?.url || '')
+  const [ghRef, setGhRef] = useState(pendingGithub?.ref || '')
   const [archiveDir, setArchiveDir] = useState(() => localStorage.getItem('sentinel.archiveDir') || '')
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -58,11 +65,29 @@ export function ScanPage() {
       setActive(r.scan_id)
       refreshScans()
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        sessionStorage.setItem('sentinel.pendingGithub', JSON.stringify({ url: ghUrl.trim(), ref: ghRef.trim() }))
+        window.location.assign('/api/auth/github/start?next=/scan')
+        return
+      }
       setError((e as Error).message)
     } finally {
       setBusy(false)
     }
-  }, [refreshScans])
+  }, [refreshScans, ghUrl, ghRef])
+
+  const autoGithubStarted = useRef(false)
+  useEffect(() => {
+    if (autoGithubStarted.current || !pendingGithub?.url) return
+    autoGithubStarted.current = true
+    sessionStorage.removeItem('sentinel.pendingGithub')
+    start(() => api.post('/api/scans/github', {
+      url: pendingGithub.url,
+      ref: pendingGithub.ref || null,
+      archive_dir: archiveDir.trim() || null,
+      offline,
+    }))
+  }, [pendingGithub, archiveDir, offline, start])
 
   const upload = (file: File) => start(() => {
     const fd = new FormData()
@@ -98,8 +123,8 @@ export function ScanPage() {
             </div>
           </Card>
 
-          <Card title={<span className="flex items-center gap-2"><GitBranch size={15} /> Scan a public GitHub repository</span>}
-            subtitle="Paste a repository link. The exact commit is resolved and its archive downloaded safely — nothing is cloned, installed or run.">
+          <Card title={<span className="flex items-center gap-2"><GitBranch size={15} /> Scan a GitHub repository</span>}
+            subtitle="Paste a repository link. Public repositories scan directly; private or organization repositories will ask you to authenticate with GitHub.">
             <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => {
               e.preventDefault()
               if (!ghUrl.trim()) return
@@ -114,7 +139,7 @@ export function ScanPage() {
                 <input className="input" placeholder="C:\\SentinelTemp" value={archiveDir} onChange={(e) => setArchiveDir(e.target.value)} aria-label="Temporary archive folder" /></label>
               <button type="submit" className="btn-primary" disabled={busy || !!running || !ghUrl.trim()}><GitBranch size={15} /> Scan repository</button>
             </form>
-            <p className="text-xs text-ink-400 mt-2">Public github.com repositories only · the selected folder stores the archive temporarily and it is deleted after the scan · leave blank for the system temporary folder.</p>
+            <p className="text-xs text-ink-400 mt-2">Public and authorized private github.com repositories · the selected folder stores the archive temporarily and it is deleted after the scan · leave blank for the system temporary folder.</p>
           </Card>
 
           <Card title="Upload">

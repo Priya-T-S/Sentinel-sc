@@ -115,10 +115,11 @@ async def _repository_context(repository_url: str, token: Optional[str]) -> dict
 
 
 @router.get("/api/auth/github/start")
-async def github_oauth_start(request: Request):
+async def github_oauth_start(request: Request, next: str = "/chat"):
     client_id = os.environ.get("GITHUB_CLIENT_ID")
     if not client_id:
         raise HTTPException(503, "GitHub OAuth is not configured.")
+    next_path = next if next in ("/chat", "/scan") else "/chat"
     state = secrets.token_urlsafe(24)
     params = urllib.parse.urlencode({
         "client_id": client_id,
@@ -130,6 +131,7 @@ async def github_oauth_start(request: Request):
     response = RedirectResponse(f"https://github.com/login/oauth/authorize?{params}")
     secure = request.url.scheme == "https" or bool(os.environ.get("VERCEL"))
     response.set_cookie(OAUTH_STATE_COOKIE, state, httponly=True, secure=secure, samesite="lax", max_age=600)
+    response.set_cookie("sentinel_github_oauth_next", next_path, httponly=True, secure=secure, samesite="lax", max_age=600)
     return response
 
 
@@ -154,10 +156,14 @@ async def github_oauth_callback(request: Request, code: str, state: str):
     token = payload.get("access_token")
     if not token:
         raise HTTPException(400, "GitHub OAuth did not return an access token.")
-    response = RedirectResponse("/chat")
+    next_path = request.cookies.get("sentinel_github_oauth_next", "/chat")
+    if next_path not in ("/chat", "/scan"):
+        next_path = "/chat"
+    response = RedirectResponse(next_path)
     secure = request.url.scheme == "https" or bool(os.environ.get("VERCEL"))
     response.set_cookie(GITHUB_TOKEN_COOKIE, token, httponly=True, secure=secure, samesite="lax")
     response.delete_cookie(OAUTH_STATE_COOKIE)
+    response.delete_cookie("sentinel_github_oauth_next")
     return response
 
 

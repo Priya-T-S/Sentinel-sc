@@ -35,6 +35,10 @@ class GitHubImportError(ValueError):
     """User-facing error (safe to display)."""
 
 
+class GitHubAuthRequired(GitHubImportError):
+    """GitHub access may require OAuth authentication."""
+
+
 @dataclass
 class GitHubRef:
     owner: str
@@ -86,10 +90,13 @@ def parse_github_url(text: str) -> GitHubRef:
     return GitHubRef(owner, repo, ref or None)
 
 
-def _api(path: str) -> Optional[dict]:
+def _api(path: str, token: Optional[str] = None) -> Optional[dict]:
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
         return request_json("GET", f"https://api.github.com{path}",
-                            headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+                            headers=headers,
                             max_bytes=2 * 1024 * 1024, retries=1)
     except ProviderError as exc:
         if exc.status in (403, 429):
@@ -98,18 +105,27 @@ def _api(path: str) -> Optional[dict]:
         raise GitHubImportError("Could not reach GitHub. Check your connection, or upload a ZIP instead.") from exc
 
 
-def fetch_repository(ref: GitHubRef, progress=None, archive_dir: Optional[str] = None) -> tuple[ZipSource, dict]:
+def check_repository_access(ref: GitHubRef, token: Optional[str] = None) -> dict:
+    meta = _api(f"/repos/{quote(ref.owner)}/{quote(ref.repo)}", token)
+    if not meta:
+        if not token:
+            raise GitHubAuthRequired(
+                "GitHub authentication is required to check this repository. It may be private or may require OAuth access.")
+        raise GitHubImportError("Repository was not found or the authenticated GitHub account cannot access it.")
+    if meta.get("private") and not token:
+        raise GitHubAuthRequired("GitHub authentication is required to scan this private repository.")
+    return meta
+
+
+def fetch_repository(ref: GitHubRef, progress=None, archive_dir: Optional[str] = None,
+                     token: Optional[str] = None) -> tuple[ZipSource, dict]:
     """Resolve to an exact commit, download its archive, return (ZipSource, provenance metadata)."""
     def step(msg):
         if progress:
             progress(msg)
     try:
         step("Looking up repository on GitHub")
-        meta = _api(f"/repos/{quote(ref.owner)}/{quote(ref.repo)}")
-        if not meta:
-            raise GitHubImportError(f"Repository {ref.slug} was not found, or it is private. Only public repositories can be scanned by URL.")
-        if meta.get("private"):
-            raise GitHubImportError("Private repositories are not supported.")
+        meta = check_repository_access(ref, token)
         size_kb = meta.get("size") or 0
         # GitHub's 'size' is the full git history; it is only an early, generous sanity check.
         if isinstance(size_kb, int) and size_kb * 1024 > LIMITS.max_github_archive_bytes * 20:
@@ -118,18 +134,27 @@ def fetch_repository(ref: GitHubRef, progress=None, archive_dir: Optional[str] =
         step(f"Resolving '{wanted}' to an exact commit")
         if _SHA.match(wanted):
             sha = wanted
-            c = _api(f"/repos/{quote(ref.owner)}/{quote(ref.repo)}/commits/{sha}")
+            c = _api(f"/repos/{quote(ref.owner)}/{quote(ref.repo)}/commits/{sha}", token)
             if not c:
                 raise GitHubImportError(f"Commit {sha[:12]} was not found in {ref.slug}.")
         else:
-            c = _api(f"/repos/{quote(ref.owner)}/{quote(ref.repo)}/commits/{quote(wanted, safe='')}")
+            c = _api(f"/repos/{quote(ref.owner)}/{quote(ref.repo)}/commits/{quote(wanted, safe='')}", token)
             if not c or not _SHA.match(str(c.get("sha", ""))):
                 raise GitHubImportError(f"Branch, tag or commit '{wanted}' was not found in {ref.slug}.")
             sha = c["sha"]
         commit_date = ((c.get("commit") or {}).get("committer") or {}).get("date")
         step(f"Downloading archive of commit {sha[:12]}")
-        data = request_bytes(f"https://codeload.github.com/{quote(ref.owner)}/{quote(ref.repo)}/zip/{sha}",
-                             max_bytes=LIMITS.max_github_archive_bytes)
+        headers = None
+        if token:
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+            archive_url = f"https://api.github.com/repos/{quote(ref.owner)}/{quote(ref.repo)}/zipball/{sha}"
+        else:
+            archive_url = f"https://codeload.github.com/{quote(ref.owner)}/{quote(ref.repo)}/zip/{sha}"
+        data = request_bytes(archive_url, max_bytes=LIMITS.max_github_archive_bytes, headers=headers)
         if not data:
             raise GitHubImportError("GitHub did not return an archive for this commit.")
     except RequestBlocked as exc:

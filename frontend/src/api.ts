@@ -36,7 +36,13 @@ async function request<T>(method: string, url: string, body?: unknown, isForm = 
     data = text
   }
   if (!res.ok) {
-    const msg = (data && typeof data === 'object' && 'error' in data) ? String((data as { error: string }).error) : `Request failed (${res.status})`
+    const obj = data && typeof data === 'object' ? data as Record<string, unknown> : null
+    const detail = obj?.detail
+    const msg = (obj && 'error' in obj)
+      ? String(obj.error)
+      : (typeof detail === 'string')
+        ? detail
+        : `Request failed (${res.status})`
     throw new ApiError(msg, res.status)
   }
   return data as T
