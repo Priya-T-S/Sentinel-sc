@@ -163,7 +163,7 @@ export function ScanPage() {
             <p className="text-xs text-ink-400 mt-3"><b className="text-ink-300">Local-directory scanning</b> is available through the CLI: <code className="mono">python -m sentinel scan ./path</code></p>
           </Card>
 
-          {error && githubAuthRequired ? (
+          {error && (githubAuthRequired || /authentication is required|private or organization|oauth access/i.test(error)) ? (
             <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
               <span className="flex-1 min-w-64">{error}</span>
               <button type="button" className="btn-primary shrink-0" onClick={() => {
