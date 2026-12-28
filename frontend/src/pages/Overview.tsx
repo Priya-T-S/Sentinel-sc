@@ -218,16 +218,24 @@ function LandingPage() {
         <div className="relative max-w-3xl">
           <div className="chip bg-accent/10 text-accent mb-5">Start with a repository</div>
           <h1 className="text-3xl md:text-5xl font-semibold tracking-tight text-ink-100 leading-tight">See what is inside your software supply chain.</h1>
-          <p className="mt-4 max-w-2xl text-base md:text-lg leading-7 text-ink-300">Paste a public GitHub repository URL. SENTINEL-SC resolves the exact commit, checks dependencies and CI risks, reconstructs exposure paths, and explains what needs attention.</p>
+          <p className="mt-4 max-w-2xl text-base md:text-lg leading-7 text-ink-300">Paste a GitHub repository URL. Public repositories scan directly; private repositories can be scanned after GitHub authentication.</p>
           <form className="mt-8 grid gap-3" onSubmit={(e) => { e.preventDefault(); start() }}>
-            <label className="grid gap-1.5"><span className="label">Public GitHub repository URL</span><input autoFocus className="input h-12 text-base" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repository" aria-label="Public GitHub repository URL" /></label>
+            <label className="grid gap-1.5"><span className="label">GitHub repository URL</span><input autoFocus className="input h-12 text-base" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repository" aria-label="GitHub repository URL" /></label>
             <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"><label className="grid gap-1.5 flex-1"><span className="label">Branch, tag, or commit <span className="normal-case tracking-normal font-normal">(optional)</span></span><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="default branch" aria-label="Branch, tag, or commit" /></label><button type="submit" className="btn-primary h-10 px-5" disabled={busy || !repoUrl.trim()}>{running ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />} {running ? 'Scanning…' : 'Scan repository'}</button></div>
           </form>
-          <p className="mt-3 text-xs text-ink-500">Public github.com repositories only for now. Private repository connection and authenticated cloning can be added later.</p>
+          <p className="mt-3 text-xs text-ink-500">Public and authorized private github.com repositories.</p>
         </div>
       </section>
 
-      {error && <div className="mt-4 rounded-lg border border-bad/30 bg-bad/5 px-4 py-3 text-sm text-bad">{error}</div>}
+      {error && /authentication is required|private or organization|oauth access/i.test(error) ? (
+        <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-bad/30 bg-bad/5 px-4 py-3 text-sm text-bad">
+          <span className="flex-1 min-w-64">{error}</span>
+          <button type="button" className="btn-primary shrink-0" onClick={() => {
+            sessionStorage.setItem('sentinel.pendingGithub', JSON.stringify({ url: repoUrl.trim(), ref: ref.trim() }))
+            window.location.assign('/api/auth/github/start?next=/scan')
+          }}>Login with GitHub</button>
+        </div>
+      ) : error ? <div className="mt-4 rounded-lg border border-bad/30 bg-bad/5 px-4 py-3 text-sm text-bad">{error}</div> : null}
       {status && <div className="mt-4 card card-pad"><div className="flex items-center justify-between gap-3"><div><div className="text-sm font-semibold text-ink-100">{status.source_name}</div><div className="text-xs text-ink-400 mt-1">{running ? 'Your repository is being analyzed safely.' : status.status === 'completed' ? 'Scan complete. Loading security posture…' : `Scan ${status.status}.`}</div></div><span className="text-sm tabular-nums text-accent">{Math.round(status.progress?.percent ?? (status.status === 'completed' ? 100 : 0))}%</span></div><div className="mt-3 h-2 rounded-full bg-ink-700 overflow-hidden"><div className="h-full bg-accent transition-all" style={{ width: `${status.progress?.percent ?? (status.status === 'completed' ? 100 : 0)}%` }} /></div><div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-ink-400">{(status.progress?.stages || []).slice(0, 4).map((stage) => <span key={stage.key} className="inline-flex items-center gap-1.5">{stage.status === 'done' ? <CheckCircle2 size={13} className="text-ok" /> : stage.status === 'running' ? <Loader2 size={13} className="text-accent animate-spin" /> : <CircleDashed size={13} />}{stage.label}</span>)}</div></div>}
 
       <div className="grid md:grid-cols-3 gap-4 mt-5"><Feature title="Exact evidence" body="Every result is tied to the resolved commit, package version, file, and source." /><Feature title="Attack paths" body="See how a risky dependency reaches your application instead of treating every finding equally." /><Feature title="Actionable fixes" body="Get verified upgrade candidates, policy verdicts, and review-ready evidence." /></div>
