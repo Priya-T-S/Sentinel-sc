@@ -18,6 +18,7 @@ export function ScanPage() {
   const [offline, setOffline] = useState(false)
   const [drag, setDrag] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [githubAuthRequired, setGithubAuthRequired] = useState(false)
   const pendingGithub = (() => {
     try {
       return JSON.parse(sessionStorage.getItem('sentinel.pendingGithub') || 'null') as { url?: string; ref?: string } | null
@@ -59,7 +60,7 @@ export function ScanPage() {
   }, [active, refreshScans, setScanId, reloadResult])
 
   const start = useCallback(async (fn: () => Promise<{ scan_id: string }>) => {
-    setError(null); setStatus(null); setBusy(true)
+    setError(null); setGithubAuthRequired(false); setStatus(null); setBusy(true)
     try {
       const r = await fn()
       setActive(r.scan_id)
@@ -67,7 +68,8 @@ export function ScanPage() {
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         sessionStorage.setItem('sentinel.pendingGithub', JSON.stringify({ url: ghUrl.trim(), ref: ghRef.trim() }))
-        window.location.assign('/api/auth/github/start?next=/scan')
+        setGithubAuthRequired(true)
+        setError(e.message)
         return
       }
       setError((e as Error).message)
@@ -161,7 +163,15 @@ export function ScanPage() {
             <p className="text-xs text-ink-400 mt-3"><b className="text-ink-300">Local-directory scanning</b> is available through the CLI: <code className="mono">python -m sentinel scan ./path</code></p>
           </Card>
 
-          {error && <ErrorState message={error} />}
+          {error && githubAuthRequired ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+              <span className="flex-1 min-w-64">{error}</span>
+              <button type="button" className="btn-primary shrink-0" onClick={() => {
+                sessionStorage.setItem('sentinel.pendingGithub', JSON.stringify({ url: ghUrl.trim(), ref: ghRef.trim() }))
+                window.location.assign('/api/auth/github/start?next=/scan')
+              }}><GitBranch size={15} /> Login with GitHub</button>
+            </div>
+          ) : error ? <ErrorState message={error} /> : null}
 
           {status && (
             <Card title={<span className="flex items-center gap-2"><FileArchive size={15} /> {status.source_name}</span>}
